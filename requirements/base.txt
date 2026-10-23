@@ -1,0 +1,16 @@
+# Core runtime dependencies (shared by every environment).
+# Pinned to exact, mutually compatible versions. Upgrade deliberately and re-run the test suite.
+Django==5.2.18
+djangorestframework==3.18.3
+djangorestframework-simplejwt==5.5.1
+drf-spectacular==0.30.0
+django-environ==0.14.0
+django-cors-headers==4.9.0
+django-filter==26.2
+psycopg[binary]==3.3.6
+whitenoise==6.12.0
+python-json-logger==4.2.0
+
+# Background jobs / caching. Installed everywhere so tasks can be imported,
+# but only *used* when CELERY_ENABLED / REDIS_URL are set.
+celery[redis]==5.6.3

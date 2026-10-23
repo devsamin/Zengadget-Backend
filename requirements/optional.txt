@@ -1,0 +1,9 @@
+# Optional third-party integrations. Install only what a project actually uses:
+#   pip install -r requirements/optional.txt
+# or copy the individual lines you need into base.txt.
+
+# Media uploads (utils/integrations/cloudinary_media.py)
+cloudinary==1.46.3
+
+# Payments (utils/integrations/payments.py)
+stripe==16.0.0
