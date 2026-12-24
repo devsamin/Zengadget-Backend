@@ -16,3 +16,6 @@ media
 *.sqlite3
 .idea
 .vscode
+
+# gunicorn control socket
+.gunicorn/

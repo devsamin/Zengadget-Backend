@@ -30,3 +30,6 @@ media/
 *.swp
 .DS_Store
 Thumbs.db
+
+# gunicorn control socket
+.gunicorn/

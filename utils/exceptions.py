@@ -28,6 +28,14 @@ from rest_framework.views import exception_handler as drf_exception_handler
 logger = logging.getLogger(__name__)
 
 
+class Conflict(exceptions.APIException):
+    """409: the request is valid but clashes with the current state (e.g. deleting a used brand)."""
+
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "This action conflicts with the current state of the resource."
+    default_code = "conflict"
+
+
 def error_payload(code: str, message: str, details=None) -> dict:
     error = {"code": code, "message": message}
     if details:

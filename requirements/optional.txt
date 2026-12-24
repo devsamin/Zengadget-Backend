@@ -1,9 +1,3 @@
-# Optional third-party integrations. Install only what a project actually uses:
-#   pip install -r requirements/optional.txt
-# or copy the individual lines you need into base.txt.
-
-# Media uploads (utils/integrations/cloudinary_media.py)
-cloudinary==1.46.3
-
-# Payments (utils/integrations/payments.py)
-stripe==16.0.0
+# Optional extras. ZenGadget's runtime needs (Cloudinary, requests) live in base.txt.
+# Error tracking in production (uncomment to use):
+# sentry-sdk[django,celery]==2.35.0

@@ -1,49 +1,34 @@
-# Local development stack.
-#   docker compose up --build                    -> api + PostgreSQL
-#   docker compose --profile redis up --build    -> + Redis (cache / throttling)
-#   docker compose --profile celery up --build   -> + Redis + Celery worker & beat
-# Redis/Celery also need REDIS_URL=redis://redis:6379/0 (and CELERY_ENABLED=true) in .env.
+# ZenGadget local development stack.
+#
+#   docker compose up --build            -> api (Django) + redis + celery worker + celery beat
+#   docker compose run --rm test         -> pytest against a throwaway local PostgreSQL
+#
+# The app database is the Neon PostgreSQL in .env (DATABASE_URL). The test suite NEVER uses it:
+# the `test` service blanks DATABASE_URL and points at the `db-test` container instead.
+# Redis: DB 0 = cache + throttling + locks, DB 1 = Celery broker.
 
 x-app: &app
   build:
     context: .
     target: development
+  image: zengadget-api:dev
   env_file: .env
   environment:
     DJANGO_SETTINGS_MODULE: config.settings.development
-    POSTGRES_HOST: db
-    POSTGRES_PORT: "5432"
   volumes:
     - .:/app
   depends_on:
-    db:
-      condition: service_healthy
     redis:
       condition: service_healthy
-      required: false
 
 services:
-  db:
-    image: postgres:17-alpine
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-app}
-      POSTGRES_USER: ${POSTGRES_USER:-app}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    ports:
-      - "${POSTGRES_HOST_PORT:-5432}:5432"
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
   redis:
     image: redis:8.2-alpine
-    profiles: ["redis", "celery"]
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     volumes:
       - redis_data:/data
+    ports:
+      - "${REDIS_HOST_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -52,20 +37,60 @@ services:
 
   api:
     <<: *app
-    command: sh -c "python manage.py migrate --noinput && python manage.py runserver 0.0.0.0:8000"
+    # gunicorn (not runserver) so database connections are reused between requests; --reload
+    # restarts workers when code changes. Threads keep one persistent connection each.
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             gunicorn config.wsgi:application -c gunicorn.conf.py --reload"
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.development
+      GUNICORN_WORKERS: "2"
+      GUNICORN_THREADS: "4"
+      GUNICORN_TIMEOUT: "120"
     ports:
       - "${API_PORT:-8000}:8000"
 
   worker:
     <<: *app
-    profiles: ["celery"]
-    command: celery -A config worker --loglevel=INFO
+    command: celery -A config worker --loglevel=INFO --queues=default,emails --concurrency=2
 
   beat:
     <<: *app
-    profiles: ["celery"]
     command: celery -A config beat --loglevel=INFO --schedule /tmp/celerybeat-schedule
 
+  # --- Test-only services (docker compose run --rm test) -------------------------------------
+  db-test:
+    image: postgres:17-alpine
+    profiles: ["test"]
+    environment:
+      POSTGRES_DB: zengadget
+      POSTGRES_USER: zengadget
+      POSTGRES_PASSWORD: test-only-password
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zengadget -d zengadget"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  test:
+    <<: *app
+    profiles: ["test"]
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.test
+      DATABASE_URL: ""
+      POSTGRES_HOST: db-test
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: zengadget
+      POSTGRES_USER: zengadget
+      POSTGRES_PASSWORD: test-only-password
+      REDIS_URL: ""
+      CELERY_ENABLED: "false"
+    depends_on:
+      db-test:
+        condition: service_healthy
+    command: pytest
+
 volumes:
-  postgres_data:
   redis_data:

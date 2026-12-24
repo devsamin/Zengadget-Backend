@@ -1,0 +1,8 @@
+{% autoescape off %}Heads up,
+
+{{ product.name }} (SKU {{ product.sku }}) {% if product.stock == 0 %}is now OUT OF STOCK{% else %}has only {{ product.stock }} unit(s) left{% endif %}.
+
+The alert threshold is {{ threshold }} units. Restock it from Admin > Inventory.
+
+— ZenGadget
+{% endautoescape %}

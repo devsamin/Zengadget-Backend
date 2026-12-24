@@ -1,0 +1,24 @@
+{% autoescape off %}Hi {{ order.ship_name }},
+
+{% if event == "placed" %}Thank you for shopping with ZenGadget! We received your order {{ order.number }}.{% if order.payment_method == "cod" %} You will pay in cash when it arrives.{% endif %}
+{% elif event == "paid" %}We received your payment for order {{ order.number }}. Thank you!
+{% elif event == "confirmed" %}Good news: order {{ order.number }} is confirmed.
+{% elif event == "processing" %}We are packing order {{ order.number }}.
+{% elif event == "shipped" %}Order {{ order.number }} is on its way to you.
+{% elif event == "delivered" %}Order {{ order.number }} was delivered. Enjoy your new gadgets!
+{% elif event == "cancelled" %}Order {{ order.number }} was cancelled.{% if order.paid %} Your refund will be processed to the original payment method.{% endif %}
+{% elif event == "returned" %}We processed the return for order {{ order.number }}.
+{% endif %}
+Items:
+{% for item in items %}- {{ item.qty }} x {{ item.name }}{% if item.variant_name %} ({{ item.variant_name }}){% endif %}: ৳{{ item.price }}
+{% endfor %}
+Subtotal: ৳{{ order.subtotal }}{% if order.discount %}
+Discount{% if order.coupon_code %} ({{ order.coupon_code }}){% endif %}: -৳{{ order.discount }}{% endif %}
+Delivery: ৳{{ order.delivery }}
+Total: ৳{{ order.total }}
+
+Delivery to: {{ order.ship_address }}, {{ order.ship_city }}
+Track your order: {{ track_url }}
+
+— ZenGadget
+{% endautoescape %}

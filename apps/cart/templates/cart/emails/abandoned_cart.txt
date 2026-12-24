@@ -1,0 +1,12 @@
+{% autoescape off %}Hi{% if user.full_name %} {{ user.full_name }}{% endif %},
+
+You still have these in your ZenGadget cart:
+
+{% for line in view.lines %}- {{ line.item.qty }} x {{ line.product.name }}{% if line.item.variant %} ({{ line.item.variant.name }}){% endif %}: ৳{{ line.line_total }}
+{% endfor %}
+Subtotal: ৳{{ view.subtotal }}
+
+Prices and stock can change, so finish your order soon: {{ cart_url }}
+
+— ZenGadget
+{% endautoescape %}

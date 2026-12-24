@@ -1,0 +1,17 @@
+{% autoescape off %}ZenGadget daily report: {{ day|date:"l, j F Y" }}
+
+Revenue:  ৳{{ s.revenue }}
+Orders:   {{ s.orders }}
+Units:    {{ s.units }}
+Average:  ৳{{ s.average }}
+Profit:   ৳{{ s.profit }}
+
+Orders by status:
+{% for row in statuses %}{% if row.value %}- {{ row.label }}: {{ row.value }}
+{% endif %}{% endfor %}
+Top products:
+{% for p in products %}- {{ p.name }}: {{ p.units }} sold, ৳{{ p.revenue }}
+{% empty %}- No sales
+{% endfor %}
+— ZenGadget
+{% endautoescape %}

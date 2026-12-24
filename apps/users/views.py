@@ -1,21 +1,29 @@
-from drf_spectacular.utils import extend_schema
-from rest_framework import generics, status
-from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
+from django.db.models import Count, Max, Q, Sum, Value
+from django.db.models.functions import Coalesce
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework import generics, mixins, status, viewsets
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
-from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from rest_framework_simplejwt.views import TokenRefreshView
+
+from utils.permissions import IsAdminRole, StaffReadManagerWrite
 
 from . import services
-from .models import User
+from .models import Customer, Role, User
 from .serializers import (
-    AdminUserSerializer,
+    AdminCustomerSerializer,
     ChangePasswordSerializer,
+    CustomerStatusSerializer,
     DetailSerializer,
     EmailSerializer,
     LoginResponseSerializer,
     LoginSerializer,
     LogoutSerializer,
     PasswordResetSerializer,
+    ProfileUpdateSerializer,
     RegisterSerializer,
+    StaffSerializer,
+    StaffUpdateSerializer,
     TokenPairSerializer,
     UserSerializer,
     VerifyEmailSerializer,
@@ -42,6 +50,8 @@ class PublicAuthView(generics.GenericAPIView):
 # ---------------------------------------------------------------------------
 @extend_schema(tags=["auth"])
 class RegisterView(PublicAuthView):
+    """Create a customer account (name, email, phone, password). A 6-digit code is emailed."""
+
     serializer_class = RegisterSerializer
     throttle_scope = "auth_register"
 
@@ -49,23 +59,26 @@ class RegisterView(PublicAuthView):
     def post(self, request):
         data = self.get_validated_data(request)
         user = services.register_user(
-            email=data["email"],
-            password=data["password"],
-            first_name=data.get("first_name", ""),
-            last_name=data.get("last_name", ""),
+            email=data["email"], password=data["password"], name=data["name"], phone=data["phone"]
         )
         return Response(UserSerializer(user).data, status=status.HTTP_201_CREATED)
 
 
-@extend_schema(tags=["auth"], responses={200: LoginResponseSerializer})
-class LoginView(TokenObtainPairView):
+@extend_schema(tags=["auth"])
+class LoginView(PublicAuthView):
+    """Sign in with email **or** mobile number. Returns a JWT pair and the user profile."""
+
     serializer_class = LoginSerializer
     throttle_scope = "auth_login"
+
+    @extend_schema(responses={200: LoginResponseSerializer})
+    def post(self, request):
+        return Response(self.get_validated_data(request))
 
 
 @extend_schema(tags=["auth"])
 class TokenRefreshAPIView(TokenRefreshView):
-    pass
+    """Exchange a refresh token for a new pair (the old refresh token is blacklisted)."""
 
 
 @extend_schema(tags=["auth"])
@@ -149,27 +162,120 @@ class ChangePasswordView(generics.GenericAPIView):
 
 
 # ---------------------------------------------------------------------------
-# Users
+# The signed-in user
 # ---------------------------------------------------------------------------
-@extend_schema(tags=["users"])
-class MeView(generics.RetrieveUpdateAPIView):
-    """Read or update the authenticated user's profile."""
+@extend_schema(tags=["account"])
+class MeView(generics.GenericAPIView):
+    """Read or update the signed-in user's profile (name, phone, city, address)."""
 
-    serializer_class = UserSerializer
     permission_classes = [IsAuthenticated]
+    serializer_class = UserSerializer
 
-    def get_object(self):
-        return self.request.user
+    def get_user(self):
+        return User.objects.select_related("customer").get(pk=self.request.user.pk)
+
+    def get(self, request):
+        return Response(UserSerializer(self.get_user()).data)
+
+    @extend_schema(request=ProfileUpdateSerializer, responses={200: UserSerializer})
+    def patch(self, request):
+        serializer = ProfileUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = services.update_profile(user=self.get_user(), data=serializer.validated_data)
+        return Response(UserSerializer(User.objects.select_related("customer").get(pk=user.pk)).data)
 
 
-@extend_schema(tags=["users"])
-class UserListView(generics.ListAPIView):
-    """Admin-only, paginated user list with filtering, search and ordering."""
+# ---------------------------------------------------------------------------
+# Admin: customers
+# ---------------------------------------------------------------------------
+REVENUE_EXCLUDED = ["Cancelled", "Returned"]
 
-    queryset = User.objects.all()
-    serializer_class = AdminUserSerializer
-    permission_classes = [IsAdminUser]
-    filterset_fields = ["is_active", "is_staff", "is_email_verified"]
-    search_fields = ["email", "first_name", "last_name"]
-    ordering_fields = ["date_joined", "email", "last_login"]
+
+def customers_with_stats():
+    """One query: each customer with order count, money spent (minus cancelled/returned), last order."""
+    return Customer.objects.annotate(
+        orders_count=Count("orders", distinct=True),
+        total_spent=Coalesce(Sum("orders__total", filter=~Q(orders__status__in=REVENUE_EXCLUDED)), Value(0)),
+        last_order_at=Max("orders__created_at"),
+    )
+
+
+@extend_schema(
+    tags=["admin-sales"],
+    parameters=[
+        OpenApiParameter("search", str, description="Name, email or phone."),
+        OpenApiParameter("status", str, enum=["active", "blocked"]),
+        OpenApiParameter("guest", bool, description="true = guests only, false = registered only."),
+        OpenApiParameter(
+            "ordering", str, enum=["created_at", "-created_at", "-total_spent", "-orders_count", "name"]
+        ),
+    ],
+)
+class AdminCustomerViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    """Customers (registered and guest). Staff can read; managers can block/unblock."""
+
+    serializer_class = AdminCustomerSerializer
+    permission_classes = [StaffReadManagerWrite]
+    filter_backends = []
+
+    def get_queryset(self):
+        qs = customers_with_stats()
+        params = self.request.query_params
+        if search := params.get("search", "").strip():
+            qs = qs.filter(
+                Q(name__icontains=search) | Q(email__icontains=search) | Q(phone__icontains=search)
+            )
+        if params.get("status") in Customer.Status.values:
+            qs = qs.filter(status=params["status"])
+        if params.get("guest") in ("true", "false"):
+            qs = qs.filter(user__isnull=params["guest"] == "true")
+        ordering = params.get("ordering", "-created_at")
+        allowed = {"created_at", "-created_at", "-total_spent", "-orders_count", "name"}
+        return qs.order_by(ordering if ordering in allowed else "-created_at", "-created_at")
+
+    @extend_schema(request=CustomerStatusSerializer, responses={200: AdminCustomerSerializer})
+    def partial_update(self, request, pk=None):
+        customer = self.get_object()
+        serializer = CustomerStatusSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        services.set_customer_status(customer=customer, status=serializer.validated_data["status"])
+        return Response(AdminCustomerSerializer(customers_with_stats().get(pk=customer.pk)).data)
+
+
+# ---------------------------------------------------------------------------
+# Admin: staff accounts
+# ---------------------------------------------------------------------------
+@extend_schema(tags=["admin-dashboard"])
+class AdminStaffViewSet(viewsets.ModelViewSet):
+    """Back-office accounts (admin only). New staff receive an email code to set their password."""
+
+    serializer_class = StaffSerializer
+    permission_classes = [IsAdminRole]
+    http_method_names = ["get", "post", "patch", "delete"]
+    search_fields = ["email", "full_name"]
+    ordering_fields = ["date_joined", "email", "role"]
     ordering = ["-date_joined"]
+    filterset_fields = ["role", "is_active"]
+
+    def get_queryset(self):
+        return User.objects.exclude(role=Role.CUSTOMER)
+
+    def perform_create(self, serializer):
+        data = serializer.validated_data
+        serializer.instance = services.invite_staff(
+            email=data["email"], name=data["full_name"], role=data["role"]
+        )
+
+    @extend_schema(request=StaffUpdateSerializer, responses={200: StaffSerializer})
+    def partial_update(self, request, pk=None):
+        staff = self.get_object()
+        serializer = StaffUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        services.update_staff(actor=request.user, staff=staff, data=serializer.validated_data)
+        return Response(StaffSerializer(staff).data)
+
+    def destroy(self, request, pk=None):
+        """Deactivates the account (history such as order notes keeps pointing at it)."""
+        staff = self.get_object()
+        services.update_staff(actor=request.user, staff=staff, data={"is_active": False})
+        return Response(status=status.HTTP_204_NO_CONTENT)

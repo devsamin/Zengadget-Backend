@@ -1,4 +1,4 @@
-{% autoescape off %}Hello{% if user.first_name %} {{ user.first_name }}{% endif %},
+{% autoescape off %}Hello{% if user.full_name %} {{ user.full_name }}{% endif %},
 
 Your email verification code is: {{ code }}
 

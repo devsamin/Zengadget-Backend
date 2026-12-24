@@ -44,6 +44,7 @@ RUN DJANGO_SETTINGS_MODULE=config.settings.production \
     DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
     DJANGO_ALLOWED_HOSTS=localhost \
     EMAIL_URL=smtp://localhost:25 \
+    FRONTEND_URL=https://build.invalid BACKEND_URL=https://build.invalid \
     python manage.py collectstatic --noinput \
     && chown -R app:app /app/staticfiles \
     && chmod +x /app/docker/entrypoint.sh

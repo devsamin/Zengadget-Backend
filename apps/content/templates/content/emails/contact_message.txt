@@ -1,0 +1,8 @@
+{% autoescape off %}New message from the ZenGadget contact form
+
+From: {{ m.name }} <{{ m.email }}>{% if m.phone %}
+Phone: {{ m.phone }}{% endif %}
+Subject: {{ m.subject|default:"(none)" }}
+
+{{ m.message }}
+{% endautoescape %}

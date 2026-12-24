@@ -1,0 +1,8 @@
+{% autoescape off %}Low-stock digest for {{ date }}
+
+{% for p in products %}- {{ p.name }} (SKU {{ p.sku }}): {{ p.stock }} left
+{% endfor %}
+Restock from Admin > Inventory.
+
+— ZenGadget
+{% endautoescape %}

@@ -10,6 +10,8 @@ from datetime import timedelta
 from pathlib import Path
 
 import environ
+from celery.schedules import crontab
+from corsheaders.defaults import default_headers
 from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -40,6 +42,7 @@ DJANGO_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "django.contrib.postgres",  # pg_trgm trigram indexes for product search
 ]
 THIRD_PARTY_APPS = [
     "rest_framework",
@@ -52,6 +55,15 @@ THIRD_PARTY_APPS = [
 LOCAL_APPS = [
     "apps.core",
     "apps.users",
+    "apps.catalog",
+    "apps.inventory",
+    "apps.marketing",
+    "apps.content",
+    "apps.cart",
+    "apps.orders",
+    "apps.payments",
+    "apps.reviews",
+    "apps.dashboard",
 ]
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
@@ -59,6 +71,8 @@ MIDDLEWARE = [
     "utils.middleware.RequestIDMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "corsheaders.middleware.CorsMiddleware",
+    # Compress JSON responses (product lists shrink ~80%): faster first response on mobile networks.
+    "django.middleware.gzip.GZipMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -103,8 +117,13 @@ else:
             "PORT": env.int("POSTGRES_PORT", default=5432),
         }
     }
-DATABASES["default"]["CONN_MAX_AGE"] = env.int("DB_CONN_MAX_AGE", default=60)
+# Persistent connections: opening a TLS connection to a remote database (Neon) costs several
+# round trips, so reuse it across requests.
+DATABASES["default"]["CONN_MAX_AGE"] = env.int("DB_CONN_MAX_AGE", default=300)
 DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
+# Neon's pooled endpoint (PgBouncer, transaction mode) cannot keep server-side cursors open
+# between transactions.
+DATABASES["default"]["DISABLE_SERVER_SIDE_CURSORS"] = True
 # Fail fast instead of hanging when the database is unreachable (seconds).
 DATABASES["default"].setdefault("OPTIONS", {}).setdefault(
     "connect_timeout", env.int("DB_CONNECT_TIMEOUT", default=5)
@@ -142,7 +161,8 @@ OTP_RESEND_COOLDOWN_SECONDS = env.int("OTP_RESEND_COOLDOWN_SECONDS", default=60)
 # Internationalization
 # ---------------------------------------------------------------------------
 LANGUAGE_CODE = "en-us"
-TIME_ZONE = env("DJANGO_TIME_ZONE", default="UTC")
+# Business days (reports, coupon expiry) are Bangladesh days. Timestamps are stored in UTC.
+TIME_ZONE = env("DJANGO_TIME_ZONE", default="Asia/Dhaka")
 USE_I18N = True
 USE_TZ = True
 
@@ -165,10 +185,12 @@ STORAGES = {
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": ("rest_framework_simplejwt.authentication.JWTAuthentication",),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
-    "DEFAULT_RENDERER_CLASSES": ("rest_framework.renderers.JSONRenderer",),
-    "DEFAULT_PARSER_CLASSES": ("rest_framework.parsers.JSONParser",),
+    # The frontend speaks camelCase (TypeScript); Python code stays snake_case.
+    "DEFAULT_RENDERER_CLASSES": ("utils.camelcase.CamelCaseJSONRenderer",),
+    "DEFAULT_PARSER_CLASSES": ("utils.camelcase.CamelCaseJSONParser",),
     "DEFAULT_PAGINATION_CLASS": "utils.pagination.StandardPagination",
-    "PAGE_SIZE": env.int("API_PAGE_SIZE", default=20),
+    "PAGE_SIZE": env.int("API_PAGE_SIZE", default=12),
+    "COERCE_DECIMAL_TO_STRING": False,
     "DEFAULT_FILTER_BACKENDS": (
         "django_filters.rest_framework.DjangoFilterBackend",
         "rest_framework.filters.SearchFilter",
@@ -180,13 +202,22 @@ REST_FRAMEWORK = {
         "rest_framework.throttling.ScopedRateThrottle",
     ),
     "DEFAULT_THROTTLE_RATES": {
-        "anon": env("THROTTLE_RATE_ANON", default="100/hour"),
-        "user": env("THROTTLE_RATE_USER", default="1000/hour"),
+        # A storefront page view makes several API calls; keep the global limits generous.
+        "anon": env("THROTTLE_RATE_ANON", default="3000/hour"),
+        "user": env("THROTTLE_RATE_USER", default="5000/hour"),
         # Sensitive authentication endpoints (see `throttle_scope` on the views).
         "auth_login": env("THROTTLE_RATE_AUTH_LOGIN", default="5/min"),
         "auth_register": env("THROTTLE_RATE_AUTH_REGISTER", default="10/hour"),
         "auth_otp": env("THROTTLE_RATE_AUTH_OTP", default="10/hour"),
         "auth_password": env("THROTTLE_RATE_AUTH_PASSWORD", default="10/hour"),
+        # Public write endpoints that bots love.
+        "checkout": env("THROTTLE_RATE_CHECKOUT", default="20/hour"),
+        "order_track": env("THROTTLE_RATE_ORDER_TRACK", default="30/hour"),
+        "newsletter": env("THROTTLE_RATE_NEWSLETTER", default="10/hour"),
+        "contact": env("THROTTLE_RATE_CONTACT", default="5/hour"),
+        "review": env("THROTTLE_RATE_REVIEW", default="10/hour"),
+        "coupon": env("THROTTLE_RATE_COUPON", default="30/hour"),
+        "upload": env("THROTTLE_RATE_UPLOAD", default="120/hour"),
     },
     "NUM_PROXIES": env.int("API_NUM_PROXIES", default=None),
     "EXCEPTION_HANDLER": "utils.exceptions.api_exception_handler",
@@ -214,13 +245,59 @@ SIMPLE_JWT = {
 API_DOCS_ENABLED = env.bool("API_DOCS_ENABLED", default=True)
 
 SPECTACULAR_SETTINGS = {
-    "TITLE": env("API_TITLE", default="Project API"),
-    "DESCRIPTION": "REST API built on the Django REST Framework boilerplate.",
+    "TITLE": env("API_TITLE", default="ZenGadget API"),
+    "DESCRIPTION": (
+        "Backend for the ZenGadget gadget store (storefront + admin dashboard).\n\n"
+        "* JSON keys are **camelCase**. Money is whole Bangladeshi Taka (BDT).\n"
+        "* Authenticate with `Authorization: Bearer <access>` (click **Authorize**).\n"
+        "* Guest carts send `X-Cart-Token: <cartToken>`.\n"
+        '* Errors: `{"error": {"code", "message", "details"}}`.\n'
+        "* Roles: customer < staff < manager < admin. Admin endpoints live under `/api/v1/admin/`."
+    ),
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
     "SCHEMA_PATH_PREFIX": r"/api/(v[0-9]+/)?",
-    "SWAGGER_UI_SETTINGS": {"persistAuthorization": True},
+    "SWAGGER_UI_SETTINGS": {
+        "persistAuthorization": True,
+        "displayRequestDuration": True,
+        "filter": True,
+        "docExpansion": "none",
+    },
+    "POSTPROCESSING_HOOKS": [
+        "drf_spectacular.hooks.postprocess_schema_enums",
+        "utils.camelcase.camelize_schema",
+    ],
+    "ENUM_NAME_OVERRIDES": {
+        "OrderStatusEnum": "apps.orders.models.OrderStatus",
+        "PaymentMethodEnum": "apps.orders.models.PaymentMethod",
+        "RoleEnum": "apps.users.models.Role",
+        "StaffRoleEnum": "apps.users.serializers.STAFF_ROLES",
+        "ProductStatusEnum": "apps.catalog.models.Product.Status",
+        "CustomerStatusEnum": "apps.users.models.Customer.Status",
+        "ReviewStatusEnum": "apps.reviews.models.Review.Status",
+        "PaymentStatusEnum": "apps.payments.models.Payment.Status",
+    },
+    "TAGS": [
+        {"name": "auth", "description": "Register, login, JWT refresh/logout, email OTP, passwords."},
+        {"name": "account", "description": "The signed-in user's profile."},
+        {
+            "name": "storefront",
+            "description": "Public catalogue, home page and store settings (Redis-cached).",
+        },
+        {"name": "cart", "description": "Guest and customer carts, coupons."},
+        {"name": "wishlist", "description": "Saved products (signed-in customers)."},
+        {"name": "checkout", "description": "Place orders, my orders, tracking."},
+        {"name": "payments", "description": "SSLCommerz (bKash, Nagad, cards)."},
+        {"name": "reviews", "description": "Product reviews."},
+        {"name": "admin-catalog", "description": "Products, categories, brands, image uploads."},
+        {"name": "admin-sales", "description": "Orders and customers."},
+        {"name": "admin-inventory", "description": "Stock levels and history."},
+        {"name": "admin-marketing", "description": "Coupons, discounts, flash sale, banners, subscribers."},
+        {"name": "admin-content", "description": "Announcement, footer, home sections, store settings."},
+        {"name": "admin-dashboard", "description": "KPIs, reports, CSV export, notifications, search."},
+        {"name": "health", "description": "Liveness and readiness probes."},
+    ],
 }
 
 # ---------------------------------------------------------------------------
@@ -229,7 +306,8 @@ SPECTACULAR_SETTINGS = {
 CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", default=[])
 CORS_ALLOW_ALL_ORIGINS = env.bool("CORS_ALLOW_ALL_ORIGINS", default=False)
 CORS_ALLOW_CREDENTIALS = env.bool("CORS_ALLOW_CREDENTIALS", default=False)
-CORS_EXPOSE_HEADERS = ["X-Request-ID"]
+CORS_EXPOSE_HEADERS = ["X-Request-ID", "X-Cart-Token", "X-Cache"]
+CORS_ALLOW_HEADERS = [*default_headers, "x-cart-token", "idempotency-key"]
 
 # ---------------------------------------------------------------------------
 # Email
@@ -249,7 +327,9 @@ DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="no-reply@example.com")
 SERVER_EMAIL = DEFAULT_FROM_EMAIL
 
 # ---------------------------------------------------------------------------
-# Redis, caching & Celery (all optional)
+# Redis: cache (fast first responses), throttle counters, distributed locks.
+# PostgreSQL stays the source of truth: nothing in Redis is needed to rebuild orders,
+# payments or stock. Losing Redis only means slower responses until the cache warms up.
 # ---------------------------------------------------------------------------
 REDIS_URL = env("REDIS_URL", default="")
 
@@ -258,21 +338,30 @@ if REDIS_URL:
         "default": {
             "BACKEND": "django.core.cache.backends.redis.RedisCache",
             "LOCATION": REDIS_URL,
-            "KEY_PREFIX": env("CACHE_KEY_PREFIX", default="app"),
+            "KEY_PREFIX": env("CACHE_KEY_PREFIX", default="zg"),
+            "TIMEOUT": 300,
+            "OPTIONS": {"socket_connect_timeout": 2, "socket_timeout": 2},
         }
     }
 else:
-    # Per-process cache: fine for development / single-process deployments. Use Redis when
-    # running several workers so throttling and caching are shared.
+    # Per-process cache: only for tests and quick local experiments without Docker.
     CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 
+# Cache lifetimes (seconds). Writes also invalidate immediately via version bumps (utils/cache.py).
+CACHE_TTL_CATALOG = env.int("CACHE_TTL_CATALOG", default=10 * 60)
+CACHE_TTL_PRODUCT_LIST = env.int("CACHE_TTL_PRODUCT_LIST", default=5 * 60)
+CACHE_TTL_HOME = env.int("CACHE_TTL_HOME", default=5 * 60)
+CACHE_TTL_DASHBOARD = env.int("CACHE_TTL_DASHBOARD", default=60)
+
+# ---------------------------------------------------------------------------
+# Celery: background jobs (emails, payment reconciliation, cleanups, reports)
+# ---------------------------------------------------------------------------
 CELERY_ENABLED = env.bool("CELERY_ENABLED", default=False)
 CELERY_BROKER_URL = env("CELERY_BROKER_URL", default="") or REDIS_URL
 if CELERY_ENABLED and not CELERY_BROKER_URL:
     raise ImproperlyConfigured("CELERY_ENABLED=true requires REDIS_URL or CELERY_BROKER_URL.")
 
-# Without a broker, tasks execute synchronously in the calling process, so `.delay()`
-# works unchanged and the project runs without Redis or a worker.
+# Without a broker (tests), tasks execute synchronously in the calling process.
 CELERY_TASK_ALWAYS_EAGER = not CELERY_ENABLED
 CELERY_TASK_EAGER_PROPAGATES = False
 CELERY_TASK_IGNORE_RESULT = True
@@ -282,6 +371,19 @@ CELERY_TIMEZONE = TIME_ZONE
 CELERY_TASK_TIME_LIMIT = 5 * 60
 CELERY_TASK_SOFT_TIME_LIMIT = 4 * 60
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+# Acknowledge after the task finishes, so a crashed worker's task is redelivered. Tasks are
+# therefore written to be idempotent (safe to run twice).
+CELERY_TASK_ACKS_LATE = True
+CELERY_TASK_REJECT_ON_WORKER_LOST = True
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+# Redis redelivers an unacknowledged task after this many seconds: keep it above the longest
+# countdown/ETA we use, or delayed tasks would run twice.
+CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": 2 * 60 * 60}
+CELERY_TASK_DEFAULT_QUEUE = "default"
+CELERY_TASK_ROUTES = {
+    "apps.core.tasks.send_email": {"queue": "emails"},
+    "apps.core.tasks.send_html_email": {"queue": "emails"},
+}
 CELERY_BEAT_SCHEDULE = {
     "purge-expired-otps": {
         "task": "apps.users.tasks.purge_expired_otps",
@@ -289,20 +391,70 @@ CELERY_BEAT_SCHEDULE = {
     },
     "flush-expired-jwt": {
         "task": "apps.users.tasks.flush_expired_tokens",
-        "schedule": timedelta(days=1),
+        "schedule": crontab(hour=3, minute=10),
+    },
+    "cancel-unpaid-online-orders": {
+        "task": "apps.orders.tasks.cancel_unpaid_online_orders",
+        "schedule": timedelta(minutes=10),
+    },
+    "reconcile-pending-payments": {
+        "task": "apps.payments.tasks.reconcile_pending_payments",
+        "schedule": timedelta(minutes=15),
+    },
+    "sync-flash-sale": {
+        "task": "apps.marketing.tasks.sync_flash_sale",
+        "schedule": timedelta(minutes=1),
+    },
+    "deactivate-expired-coupons": {
+        "task": "apps.marketing.tasks.deactivate_expired_coupons",
+        "schedule": crontab(hour=0, minute=5),
+    },
+    "low-stock-digest": {
+        "task": "apps.inventory.tasks.send_low_stock_digest",
+        "schedule": crontab(hour=9, minute=0),
+    },
+    "abandoned-cart-reminders": {
+        "task": "apps.cart.tasks.send_abandoned_cart_reminders",
+        "schedule": crontab(minute=20),
+    },
+    "purge-stale-carts": {
+        "task": "apps.cart.tasks.purge_stale_carts",
+        "schedule": crontab(hour=4, minute=0),
+    },
+    "daily-sales-report": {
+        "task": "apps.dashboard.tasks.send_daily_sales_report",
+        "schedule": crontab(hour=8, minute=0),
     },
 }
 
 # ---------------------------------------------------------------------------
-# Optional integrations (unused unless configured)
+# ZenGadget business settings
+# ---------------------------------------------------------------------------
+FRONTEND_URL = env("FRONTEND_URL", default="http://localhost:3000").rstrip("/")
+# Public URL of this API; SSLCommerz calls it back (IPN/success/fail). Must be reachable
+# from the internet for real payments (use a tunnel such as ngrok in development).
+BACKEND_URL = env("BACKEND_URL", default="http://localhost:8000").rstrip("/")
+LOW_STOCK_THRESHOLD = env.int("LOW_STOCK_THRESHOLD", default=8)
+PAYMENT_PENDING_EXPIRY_MINUTES = env.int("PAYMENT_PENDING_EXPIRY_MINUTES", default=30)
+ABANDONED_CART_AFTER_HOURS = env.int("ABANDONED_CART_AFTER_HOURS", default=6)
+GUEST_CART_RETENTION_DAYS = env.int("GUEST_CART_RETENTION_DAYS", default=30)
+# Comma-separated staff addresses for low-stock alerts and the daily report (empty = all admins).
+STORE_NOTIFY_EMAILS = env.list("STORE_NOTIFY_EMAILS", default=[])
+MAX_UPLOAD_MB = env.int("MAX_UPLOAD_MB", default=8)
+
+# ---------------------------------------------------------------------------
+# Integrations
 # ---------------------------------------------------------------------------
 CLOUDINARY_CLOUD_NAME = env("CLOUDINARY_CLOUD_NAME", default="")
 CLOUDINARY_API_KEY = env("CLOUDINARY_API_KEY", default="")
 CLOUDINARY_API_SECRET = env("CLOUDINARY_API_SECRET", default="")
+CLOUDINARY_FOLDER = env("CLOUDINARY_FOLDER", default="zengadget")
 
-PAYMENT_PROVIDER = env("PAYMENT_PROVIDER", default="")  # e.g. "stripe"
-STRIPE_SECRET_KEY = env("STRIPE_SECRET_KEY", default="")
-STRIPE_WEBHOOK_SECRET = env("STRIPE_WEBHOOK_SECRET", default="")
+# SSLCommerz (bKash, Nagad, cards). Sandbox until SSLCOMMERZ_SANDBOX=false.
+SSLCOMMERZ_STORE_ID = env("SSLCOMMERZ_STORE_ID", default="")
+SSLCOMMERZ_STORE_PASSWORD = env("SSLCOMMERZ_STORE_PASSWORD", default="")
+SSLCOMMERZ_SANDBOX = env.bool("SSLCOMMERZ_SANDBOX", default=True)
+SSLCOMMERZ_TIMEOUT = env.int("SSLCOMMERZ_TIMEOUT", default=15)
 
 # ---------------------------------------------------------------------------
 # Logging

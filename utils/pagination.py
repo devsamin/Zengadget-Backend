@@ -5,7 +5,7 @@ from rest_framework.response import Response
 class StandardPagination(PageNumberPagination):
     """Page-number pagination with a client-adjustable (but capped) page size."""
 
-    page_size_query_param = "page_size"
+    page_size_query_param = "pageSize"
     max_page_size = 100
 
     def get_paginated_response(self, data):

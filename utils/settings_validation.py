@@ -52,4 +52,9 @@ def validate_production_settings(settings: Mapping[str, Any]) -> list[str]:
         # Console/file backends would write one-time passwords into logs or disk.
         errors.append("EMAIL_URL / EMAIL_BACKEND must point to a real email provider.")
 
+    # Customers are sent to FRONTEND_URL; SSLCommerz posts payment callbacks to BACKEND_URL.
+    for name in ("FRONTEND_URL", "BACKEND_URL"):
+        if not str(settings.get(name) or "").startswith("https://"):
+            errors.append(f"{name} must be the public https:// address.")
+
     return errors

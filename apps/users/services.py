@@ -19,9 +19,11 @@ from rest_framework_simplejwt.settings import api_settings as jwt_settings
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from apps.core import activity
 from utils.email import send_templated_email
 
-from .models import OneTimePassword, User
+from .exceptions import AccountBlocked
+from .models import BD_PHONE_RE, Customer, OneTimePassword, Role, User, normalise_phone
 
 Purpose = OneTimePassword.Purpose
 
@@ -36,6 +38,10 @@ OTP_EMAILS = {
 # ---------------------------------------------------------------------------
 def issue_tokens(user: User) -> dict[str, str]:
     refresh = RefreshToken.for_user(user)
+    # Display hints for the frontend (show/hide admin menu). The server never trusts these:
+    # permissions are checked against the database row on every request.
+    refresh["role"] = user.role
+    refresh["name"] = user.full_name
     return {"refresh": str(refresh), "access": str(refresh.access_token)}
 
 
@@ -151,19 +157,132 @@ def _get_active_user(email: str) -> User | None:
 # ---------------------------------------------------------------------------
 # Account flows
 # ---------------------------------------------------------------------------
-def register_user(*, email: str, password: str, first_name: str = "", last_name: str = "") -> User:
+def register_user(*, email: str, password: str, name: str, phone: str) -> User:
+    """Create the account and its customer profile in one transaction, then email a code."""
     try:
         with transaction.atomic():
-            user = User.objects.create_user(
-                email=email, password=password, first_name=first_name, last_name=last_name
-            )
+            user = User.objects.create_user(email=email, password=password, full_name=name.strip())
+            Customer.objects.create(user=user, name=user.full_name, email=user.email, phone=phone)
+            activity.record("customer", f"{user.full_name} created an account")
             send_otp(user, Purpose.EMAIL_VERIFICATION)
     except IntegrityError:
-        # Concurrent registration with the same email slipped past serializer validation.
-        raise ValidationError(
-            {"email": ValidationError("A user with this email already exists.", code="unique")}
-        ) from None
+        # A concurrent registration with the same email/phone slipped past serializer validation.
+        raise ValidationError("An account with this email or phone already exists.", code="unique") from None
     return user
+
+
+def find_user_for_login(identifier: str) -> User | None:
+    """Login accepts an email address or a Bangladeshi mobile number (frontend login form)."""
+    value = (identifier or "").strip()
+    if "@" in value:
+        return User.objects.filter(email__iexact=value).first()
+    if BD_PHONE_RE.match(value.replace(" ", "").replace("-", "")):
+        customer = (
+            Customer.objects.select_related("user")
+            .filter(phone=normalise_phone(value), user__isnull=False)
+            .first()
+        )
+        return customer.user if customer else None
+    return None
+
+
+def ensure_can_sign_in(user: User) -> None:
+    """Called only after the password was verified, so it never reveals whether an account exists."""
+    customer = getattr(user, "customer", None)
+    if not user.is_active or (customer is not None and customer.status == Customer.Status.BLOCKED):
+        raise AccountBlocked()
+
+
+# ---------------------------------------------------------------------------
+# Customer profile
+# ---------------------------------------------------------------------------
+def get_or_create_customer_for_user(user: User, *, phone: str = "") -> Customer | None:
+    """Back-office accounts have no customer profile until they shop themselves."""
+    customer = getattr(user, "customer", None)
+    if customer is not None or not phone:
+        return customer
+    return Customer.objects.create(
+        user=user, name=user.full_name or user.email, email=user.email, phone=phone
+    )
+
+
+@transaction.atomic
+def update_profile(*, user: User, data: dict) -> User:
+    if "name" in data:
+        user.full_name = data["name"].strip()
+        user.save(update_fields=["full_name", "updated_at"])
+    customer = getattr(user, "customer", None)
+    profile_fields = {k: data[k] for k in ("phone", "city", "address") if k in data}
+    if "name" in data:
+        profile_fields["name"] = user.full_name
+    if customer is None and profile_fields.get("phone"):
+        customer = Customer(user=user, email=user.email, name=user.full_name or user.email)
+    if customer is not None and profile_fields:
+        for field, value in profile_fields.items():
+            setattr(customer, field, value)
+        try:
+            with transaction.atomic():
+                customer.save()
+        except IntegrityError:
+            raise ValidationError(
+                {"phone": ValidationError("Another account already uses this phone number.", code="unique")}
+            ) from None
+    user.refresh_from_db()
+    return user
+
+
+@transaction.atomic
+def set_customer_status(*, customer: Customer, status: str) -> Customer:
+    """Block / unblock. Blocking also disables the login and revokes every session."""
+    if customer.status == status:
+        return customer
+    customer.status = status
+    customer.save(update_fields=["status", "updated_at"])
+    if customer.user_id:
+        user = customer.user
+        user.is_active = status == Customer.Status.ACTIVE
+        user.save(update_fields=["is_active", "updated_at"])
+        if status == Customer.Status.BLOCKED:
+            blacklist_all_refresh_tokens(user)
+    verb = "blocked" if status == Customer.Status.BLOCKED else "unblocked"
+    activity.record("customer", f"{customer.name} was {verb}")
+    return customer
+
+
+# ---------------------------------------------------------------------------
+# Staff accounts (admin only)
+# ---------------------------------------------------------------------------
+def _active_admins():
+    return User.objects.filter(role=Role.ADMIN, is_active=True)
+
+
+@transaction.atomic
+def invite_staff(*, email: str, name: str, role: str) -> User:
+    """Create a back-office account without a password; the person sets it via the reset code."""
+    user = User.objects.create_user(email=email, password=None, full_name=name, role=role)
+    user.set_unusable_password()
+    user.is_email_verified = True  # the reset code proves the mailbox
+    user.save(update_fields=["password", "is_email_verified"])
+    send_otp(user, Purpose.PASSWORD_RESET)
+    return user
+
+
+@transaction.atomic
+def update_staff(*, actor: User, staff: User, data: dict) -> User:
+    if staff.pk == actor.pk and ("role" in data or data.get("is_active") is False):
+        raise ValidationError("You cannot change your own role or deactivate yourself.", code="self_change")
+    demoting_admin = staff.role == Role.ADMIN and (
+        data.get("role", Role.ADMIN) != Role.ADMIN or data.get("is_active") is False
+    )
+    if demoting_admin and not _active_admins().exclude(pk=staff.pk).exists():
+        raise ValidationError("The store must keep at least one active admin.", code="last_admin")
+    for field in ("full_name", "role", "is_active"):
+        if field in data:
+            setattr(staff, field, data[field])
+    staff.save()
+    if data.get("is_active") is False:
+        blacklist_all_refresh_tokens(staff)
+    return staff
 
 
 def verify_email(*, email: str, code: str) -> User:

@@ -1,46 +1,36 @@
-# Production-like stack (gunicorn, production settings, no bind mounts).
+# ZenGadget production-like stack: gunicorn API + Redis + Celery worker + Celery beat.
+#
 #   docker compose -f docker-compose.prod.yml up --build -d
-#   docker compose -f docker-compose.prod.yml --profile celery up --build -d
-# .env must contain production values (strong secrets, real EMAIL_URL, DJANGO_ALLOWED_HOSTS...).
-# Put a TLS-terminating reverse proxy (nginx, Traefik, a cloud load balancer) in front of `api`.
+#
+# PostgreSQL is managed (Neon): set DATABASE_URL in .env. Put the API server in the SAME region
+# as the database; every query is a network round trip.
+# .env must hold production values: DJANGO_DEBUG=false, strong DJANGO_SECRET_KEY, real EMAIL_URL,
+# DJANGO_ALLOWED_HOSTS, CORS_ALLOWED_ORIGINS, https FRONTEND_URL / BACKEND_URL, SSLCommerz keys.
+# Put a TLS-terminating reverse proxy (Caddy, nginx, a cloud load balancer) in front of `api`
+# and set API_NUM_PROXIES / GUNICORN_FORWARDED_ALLOW_IPS accordingly.
 
 x-app: &app
   build:
     context: .
     target: production
-  image: drf-boilerplate:latest
+  image: zengadget-api:latest
   env_file: .env
-  environment:
+  environment: &app-env
     DJANGO_SETTINGS_MODULE: config.settings.production
-    POSTGRES_HOST: db
-    POSTGRES_PORT: "5432"
+    REDIS_URL: redis://redis:6379/0
+    CELERY_BROKER_URL: redis://redis:6379/1
+    CELERY_ENABLED: "true"
   restart: unless-stopped
   depends_on:
-    db:
-      condition: service_healthy
     redis:
       condition: service_healthy
-      required: false
 
 services:
-  db:
-    image: postgres:17-alpine
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-app}
-      POSTGRES_USER: ${POSTGRES_USER:-app}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
   redis:
     image: redis:8.2-alpine
-    profiles: ["redis", "celery"]
+    # AOF keeps queued Celery jobs across restarts; noeviction because the broker shares the
+    # instance (evicting a queued email or payment check would lose it silently).
+    command: redis-server --appendonly yes --maxmemory-policy noeviction
     volumes:
       - redis_data:/data
     restart: unless-stopped
@@ -53,27 +43,24 @@ services:
   api:
     <<: *app
     environment:
-      DJANGO_SETTINGS_MODULE: config.settings.production
-      POSTGRES_HOST: db
-      POSTGRES_PORT: "5432"
+      <<: *app-env
+      # Single instance: migrate on start. With several replicas run it once as a release step.
       DJANGO_MIGRATE_ON_START: "true"
     ports:
       - "${API_PORT:-8000}:8000"
 
   worker:
     <<: *app
-    profiles: ["celery"]
-    command: celery -A config worker --loglevel=INFO
+    command: celery -A config worker --loglevel=INFO --queues=default,emails --concurrency=${CELERY_CONCURRENCY:-2}
     healthcheck:
       disable: true
 
   beat:
     <<: *app
-    profiles: ["celery"]
+    # Exactly one beat process: it schedules the periodic jobs (payments, stock, reports).
     command: celery -A config beat --loglevel=INFO --schedule /tmp/celerybeat-schedule
     healthcheck:
       disable: true
 
 volumes:
-  postgres_data:
   redis_data:

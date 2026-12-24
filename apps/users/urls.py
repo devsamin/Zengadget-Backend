@@ -1,8 +1,13 @@
 from django.urls import path
+from rest_framework.routers import SimpleRouter
 
 from . import views
 
 app_name = "users"
+
+admin_router = SimpleRouter()
+admin_router.register("admin/customers", views.AdminCustomerViewSet, basename="admin-customer")
+admin_router.register("admin/staff", views.AdminStaffViewSet, basename="admin-staff")
 
 urlpatterns = [
     # Authentication
@@ -15,7 +20,7 @@ urlpatterns = [
     path("auth/password/forgot/", views.ForgotPasswordView.as_view(), name="password-forgot"),
     path("auth/password/reset/", views.ResetPasswordView.as_view(), name="password-reset"),
     path("auth/password/change/", views.ChangePasswordView.as_view(), name="password-change"),
-    # Users
+    # The signed-in user
     path("users/me/", views.MeView.as_view(), name="me"),
-    path("users/", views.UserListView.as_view(), name="user-list"),
+    *admin_router.urls,
 ]

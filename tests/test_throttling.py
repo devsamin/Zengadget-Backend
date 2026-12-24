@@ -7,15 +7,15 @@ pytestmark = pytest.mark.django_db
 def test_login_is_throttled(api_client, user):
     url = reverse("users:login")
     for _ in range(5):  # auth_login rate in test settings: 5/min
-        response = api_client.post(url, {"email": user.email, "password": "wrong"})
+        response = api_client.post(url, {"identifier": user.email, "password": "wrong"})
         assert response.status_code == 401
 
-    response = api_client.post(url, {"email": user.email, "password": "wrong"})
+    response = api_client.post(url, {"identifier": user.email, "password": "wrong"})
 
     assert response.status_code == 429
     error = response.json()["error"]
     assert error["code"] == "throttled"
-    assert error["details"]["retry_after"] > 0
+    assert error["details"]["retryAfter"] > 0
     assert "Retry-After" in response
 
 

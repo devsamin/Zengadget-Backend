@@ -3,7 +3,7 @@ from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.forms import AdminUserCreationForm, UserChangeForm
 from django.utils.translation import gettext_lazy as _
 
-from .models import OneTimePassword, User
+from .models import Customer, OneTimePassword, User
 
 
 class UserCreationAdminForm(AdminUserCreationForm):
@@ -23,37 +23,27 @@ class UserAdmin(BaseUserAdmin):
     form = UserChangeAdminForm
     add_form = UserCreationAdminForm
     ordering = ("-date_joined",)
-    list_display = ("email", "first_name", "last_name", "is_email_verified", "is_active", "is_staff")
-    list_filter = ("is_active", "is_staff", "is_superuser", "is_email_verified")
-    search_fields = ("email", "first_name", "last_name")
-    readonly_fields = ("last_login", "date_joined", "updated_at")
+    list_display = ("email", "full_name", "role", "is_email_verified", "is_active")
+    list_filter = ("role", "is_active", "is_email_verified")
+    search_fields = ("email", "full_name")
+    readonly_fields = ("last_login", "date_joined", "updated_at", "is_staff")
     fieldsets = (
         (None, {"fields": ("email", "password")}),
-        (_("Personal info"), {"fields": ("first_name", "last_name")}),
-        (
-            _("Permissions"),
-            {
-                "fields": (
-                    "is_active",
-                    "is_email_verified",
-                    "is_staff",
-                    "is_superuser",
-                    "groups",
-                    "user_permissions",
-                ),
-            },
-        ),
+        (_("Personal info"), {"fields": ("full_name",)}),
+        (_("Access"), {"fields": ("role", "is_active", "is_email_verified", "is_staff", "is_superuser")}),
         (_("Important dates"), {"fields": ("last_login", "date_joined", "updated_at")}),
     )
     add_fieldsets = (
-        (
-            None,
-            {
-                "classes": ("wide",),
-                "fields": ("email", "usable_password", "password1", "password2"),
-            },
-        ),
+        (None, {"classes": ("wide",), "fields": ("email", "usable_password", "password1", "password2")}),
     )
+
+
+@admin.register(Customer)
+class CustomerAdmin(admin.ModelAdmin):
+    list_display = ("name", "phone", "email", "city", "status", "user", "created_at")
+    list_filter = ("status", "city")
+    search_fields = ("name", "phone", "email")
+    raw_id_fields = ("user",)
 
 
 @admin.register(OneTimePassword)

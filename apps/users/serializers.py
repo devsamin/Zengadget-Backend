@@ -1,11 +1,12 @@
 from django.conf import settings
 from django.contrib.auth import password_validation
+from django.contrib.auth.models import update_last_login
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
-from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
-from .exceptions import EmailNotVerified
-from .models import User
+from . import services
+from .exceptions import EmailNotVerified, InvalidCredentials
+from .models import Customer, Role, User, normalise_phone, validate_bd_phone
 
 
 def _validate_new_password(password: str, user: User) -> None:
@@ -30,62 +31,87 @@ class OTPField(serializers.RegexField):
         )
 
 
+class PhoneField(serializers.CharField):
+    """Validates a Bangladeshi mobile number and returns it normalised (01XXXXXXXXX)."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("max_length", 20)
+        super().__init__(**kwargs)
+
+    def to_internal_value(self, data):
+        value = super().to_internal_value(data)
+        try:
+            validate_bd_phone(value)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages[0]) from exc
+        return normalise_phone(value)
+
+
 # ---------------------------------------------------------------------------
-# Users
+# The signed-in user
 # ---------------------------------------------------------------------------
 class UserSerializer(serializers.ModelSerializer):
-    """The authenticated user's own profile."""
+    """The signed-in user's own profile (frontend `Customer` + account fields)."""
 
-    class Meta:
-        model = User
-        fields = ["id", "email", "first_name", "last_name", "is_email_verified", "date_joined"]
-        read_only_fields = ["id", "email", "is_email_verified", "date_joined"]
+    name = serializers.CharField(source="full_name", read_only=True)
+    customer_id = serializers.UUIDField(source="customer.id", read_only=True, default=None)
+    phone = serializers.CharField(source="customer.phone", read_only=True, default="")
+    city = serializers.CharField(source="customer.city", read_only=True, default="")
+    address = serializers.CharField(source="customer.address", read_only=True, default="")
+    joined_at = serializers.DateTimeField(source="date_joined", read_only=True)
 
-
-class AdminUserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = [
             "id",
             "email",
-            "first_name",
-            "last_name",
+            "name",
+            "phone",
+            "city",
+            "address",
+            "role",
             "is_email_verified",
-            "is_active",
-            "is_staff",
-            "date_joined",
-            "last_login",
+            "customer_id",
+            "joined_at",
         ]
         read_only_fields = fields
+
+
+class ProfileUpdateSerializer(serializers.Serializer):
+    """Only these fields are writable: never role, email, is_active (mass-assignment guard)."""
+
+    name = serializers.CharField(max_length=150, required=False)
+    phone = PhoneField(required=False)
+    city = serializers.CharField(max_length=60, required=False, allow_blank=True)
+    address = serializers.CharField(max_length=255, required=False, allow_blank=True)
 
 
 # ---------------------------------------------------------------------------
 # Authentication
 # ---------------------------------------------------------------------------
-class RegisterSerializer(serializers.ModelSerializer):
+class RegisterSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=150)
+    email = serializers.EmailField()
+    phone = PhoneField()
     password = serializers.CharField(write_only=True, trim_whitespace=False, style={"input_type": "password"})
     password_confirm = serializers.CharField(
         write_only=True, trim_whitespace=False, style={"input_type": "password"}
     )
 
-    class Meta:
-        model = User
-        fields = ["email", "password", "password_confirm", "first_name", "last_name"]
-        extra_kwargs = {"first_name": {"required": False}, "last_name": {"required": False}}
-
     def validate_email(self, value: str) -> str:
         email = User.objects.normalize_email(value)
         if User.objects.filter(email__iexact=email).exists():
-            raise serializers.ValidationError("A user with this email already exists.")
+            raise serializers.ValidationError("An account with this email already exists.")
         return email
+
+    def validate_phone(self, value: str) -> str:
+        if Customer.objects.filter(phone=value, user__isnull=False).exists():
+            raise serializers.ValidationError("An account with this phone number already exists.")
+        return value
 
     def validate(self, attrs):
         _check_passwords_match(attrs, field="password")
-        candidate = User(
-            email=attrs["email"],
-            first_name=attrs.get("first_name", ""),
-            last_name=attrs.get("last_name", ""),
-        )
+        candidate = User(email=attrs["email"], full_name=attrs["name"])
         try:
             password_validation.validate_password(attrs["password"], user=candidate)
         except DjangoValidationError as exc:
@@ -93,16 +119,25 @@ class RegisterSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class LoginSerializer(TokenObtainPairSerializer):
-    """SimpleJWT login that also returns the user's profile and enforces email verification."""
+class LoginSerializer(serializers.Serializer):
+    """Email or mobile number + password. Same error for unknown account and wrong password."""
+
+    identifier = serializers.CharField(help_text="Email address or Bangladeshi mobile number.")
+    password = serializers.CharField(write_only=True, trim_whitespace=False, style={"input_type": "password"})
 
     def validate(self, attrs):
-        attrs[self.username_field] = User.objects.normalize_email(attrs.get(self.username_field))
-        data = super().validate(attrs)
-        if settings.REQUIRE_EMAIL_VERIFICATION and not self.user.is_email_verified:
+        user = services.find_user_for_login(attrs["identifier"])
+        if user is None:
+            # Hash anyway so "no such account" takes as long as "wrong password" (timing leak).
+            User().set_password(attrs["password"])
+            raise InvalidCredentials()
+        if not user.check_password(attrs["password"]):
+            raise InvalidCredentials()
+        services.ensure_can_sign_in(user)
+        if settings.REQUIRE_EMAIL_VERIFICATION and not user.is_email_verified:
             raise EmailNotVerified()
-        data["user"] = UserSerializer(self.user).data
-        return data
+        update_last_login(None, user)
+        return {**services.issue_tokens(user), "user": UserSerializer(user).data}
 
 
 class TokenPairSerializer(serializers.Serializer):
@@ -168,3 +203,64 @@ class DetailSerializer(serializers.Serializer):
     """Response schema for endpoints that only return a message."""
 
     detail = serializers.CharField()
+
+
+# ---------------------------------------------------------------------------
+# Admin: customers (frontend `Customer` + order stats)
+# ---------------------------------------------------------------------------
+class AdminCustomerSerializer(serializers.ModelSerializer):
+    joined_at = serializers.DateTimeField(source="created_at", read_only=True)
+    is_guest = serializers.BooleanField(read_only=True)
+    orders_count = serializers.IntegerField(read_only=True, default=0)
+    total_spent = serializers.IntegerField(read_only=True, default=0)
+    last_order_at = serializers.DateTimeField(read_only=True, default=None)
+
+    class Meta:
+        model = Customer
+        fields = [
+            "id",
+            "name",
+            "email",
+            "phone",
+            "city",
+            "address",
+            "status",
+            "is_guest",
+            "joined_at",
+            "orders_count",
+            "total_spent",
+            "last_order_at",
+        ]
+        read_only_fields = fields
+
+
+class CustomerStatusSerializer(serializers.Serializer):
+    status = serializers.ChoiceField(choices=Customer.Status.choices)
+
+
+# ---------------------------------------------------------------------------
+# Admin: staff accounts
+# ---------------------------------------------------------------------------
+STAFF_ROLES = [(r.value, r.label) for r in (Role.STAFF, Role.MANAGER, Role.ADMIN)]
+
+
+class StaffSerializer(serializers.ModelSerializer):
+    name = serializers.CharField(source="full_name", max_length=150)
+    role = serializers.ChoiceField(choices=STAFF_ROLES)
+
+    class Meta:
+        model = User
+        fields = ["id", "email", "name", "role", "is_active", "last_login", "date_joined"]
+        read_only_fields = ["id", "last_login", "date_joined"]
+
+    def validate_email(self, value):
+        email = User.objects.normalize_email(value)
+        if self.instance is None and User.objects.filter(email__iexact=email).exists():
+            raise serializers.ValidationError("An account with this email already exists.")
+        return email
+
+
+class StaffUpdateSerializer(serializers.Serializer):
+    name = serializers.CharField(source="full_name", max_length=150, required=False)
+    role = serializers.ChoiceField(choices=STAFF_ROLES, required=False)
+    is_active = serializers.BooleanField(required=False)

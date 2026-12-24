@@ -41,7 +41,10 @@ class TestForgotAndResetPassword:
         assert user.check_password(NEW_PASSWORD)
         # Existing sessions are revoked.
         assert api_client.post(REFRESH_URL, {"refresh": old_refresh}).status_code == 401
-        assert api_client.post(LOGIN_URL, {"email": user.email, "password": NEW_PASSWORD}).status_code == 200
+        assert (
+            api_client.post(LOGIN_URL, {"identifier": user.email, "password": NEW_PASSWORD}).status_code
+            == 200
+        )
 
     def test_unknown_email_gets_generic_response_and_no_email(
         self, api_client, mailoutbox, django_capture_on_commit_callbacks
@@ -101,7 +104,7 @@ class TestForgotAndResetPassword:
             {"email": user.email, "otp": "123456", "new_password": "123", "new_password_confirm": "123"},
         )
         assert response.status_code == 400
-        assert "new_password" in response.json()["error"]["details"]
+        assert "newPassword" in response.json()["error"]["details"]
 
 
 class TestChangePassword:
@@ -134,7 +137,7 @@ class TestChangePassword:
             },
         )
         assert response.status_code == 400
-        assert "current_password" in response.json()["error"]["details"]
+        assert "currentPassword" in response.json()["error"]["details"]
 
     def test_rejects_reusing_current_password(self, auth_client):
         response = auth_client.post(
@@ -146,7 +149,7 @@ class TestChangePassword:
             },
         )
         assert response.status_code == 400
-        assert "new_password" in response.json()["error"]["details"]
+        assert "newPassword" in response.json()["error"]["details"]
 
     def test_requires_authentication(self, api_client):
         response = api_client.post(CHANGE_URL, {})

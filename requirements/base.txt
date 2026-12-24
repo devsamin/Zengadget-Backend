@@ -9,8 +9,14 @@ django-cors-headers==4.9.0
 django-filter==26.2
 psycopg[binary]==3.3.6
 whitenoise==6.12.0
+gunicorn==26.2.0
 python-json-logger==4.2.0
 
-# Background jobs / caching. Installed everywhere so tasks can be imported,
-# but only *used* when CELERY_ENABLED / REDIS_URL are set.
+# Background jobs + Redis (cache, throttling, Celery broker). Always on in ZenGadget.
 celery[redis]==5.6.3
+
+# Product / category / brand / banner images.
+cloudinary==1.46.3
+
+# Server-to-server calls to the SSLCommerz payment gateway.
+requests==2.34.2

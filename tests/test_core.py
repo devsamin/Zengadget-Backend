@@ -1,4 +1,3 @@
-import json
 from datetime import timedelta
 from unittest import mock
 
@@ -28,7 +27,7 @@ class TestErrorHandling:
 
     @pytest.mark.django_db
     def test_unhandled_exception_returns_generic_500(self, auth_client):
-        with mock.patch("apps.users.views.MeView.get_object", side_effect=RuntimeError("db password leak")):
+        with mock.patch("apps.users.views.MeView.get_user", side_effect=RuntimeError("db password leak")):
             response = auth_client.get("/api/v1/users/me/")
         assert response.status_code == 500
         assert response.json() == {
@@ -45,6 +44,8 @@ class TestProductionSettingsValidation:
             "ALLOWED_HOSTS": ["api.example.com"],
             "CORS_ALLOW_ALL_ORIGINS": False,
             "EMAIL_BACKEND": "django.core.mail.backends.smtp.EmailBackend",
+            "FRONTEND_URL": "https://zengadget.example",
+            "BACKEND_URL": "https://api.zengadget.example",
         }
         settings.update(overrides)
         return settings
@@ -63,6 +64,8 @@ class TestProductionSettingsValidation:
             {"ALLOWED_HOSTS": ["*"]},
             {"CORS_ALLOW_ALL_ORIGINS": True},
             {"EMAIL_BACKEND": "django.core.mail.backends.console.EmailBackend"},
+            {"BACKEND_URL": "http://localhost:8000"},
+            {"FRONTEND_URL": ""},
         ],
     )
     def test_unsafe_values_are_reported(self, overrides):
@@ -102,33 +105,6 @@ def test_openapi_schema_generates_without_warnings(tmp_path):
 
 
 class TestOptionalIntegrations:
-    def test_payment_gateway_requires_configuration(self, settings):
-        from utils.integrations.payments import get_payment_gateway
-
-        settings.PAYMENT_PROVIDER = ""
-        with pytest.raises(ImproperlyConfigured):
-            get_payment_gateway()
-
-    def test_stripe_webhook_signature_is_verified(self, settings):
-        stripe = pytest.importorskip("stripe")
-        from utils.integrations.payments import PaymentError, get_payment_gateway
-
-        settings.PAYMENT_PROVIDER = "stripe"
-        settings.STRIPE_SECRET_KEY = "sk_test_dummy"
-        settings.STRIPE_WEBHOOK_SECRET = "whsec_test"
-        gateway = get_payment_gateway()
-
-        payload = json.dumps(
-            {"id": "evt_1", "object": "event", "type": "payment_intent.succeeded", "data": {"object": {}}}
-        )
-        timestamp = int(timezone.now().timestamp())
-        signature = stripe.WebhookSignature._compute_signature(f"{timestamp}.{payload}", "whsec_test")
-        event = gateway.parse_webhook(payload, f"t={timestamp},v1={signature}")
-        assert event["type"] == "payment_intent.succeeded"
-
-        with pytest.raises(PaymentError):
-            gateway.parse_webhook(payload, f"t={timestamp},v1=bad")
-
     def test_cloudinary_requires_credentials(self, settings):
         pytest.importorskip("cloudinary")
         from utils.integrations import cloudinary_media
@@ -136,5 +112,5 @@ class TestOptionalIntegrations:
         cloudinary_media._uploader.cache_clear()
         settings.CLOUDINARY_CLOUD_NAME = ""
         with pytest.raises(ImproperlyConfigured):
-            cloudinary_media.upload_file(b"data")
+            cloudinary_media._uploader()
         cloudinary_media._uploader.cache_clear()

@@ -21,15 +21,15 @@ def register(api_client, **overrides):
         "email": "New.User@Example.com",
         "password": DEFAULT_PASSWORD,
         "password_confirm": DEFAULT_PASSWORD,
-        "first_name": "New",
-        "last_name": "User",
+        "name": "New User",
+        "phone": "01812345678",
         **overrides,
     }
     return api_client.post(REGISTER_URL, payload)
 
 
 def login(api_client, email="user@example.com", password=DEFAULT_PASSWORD):
-    return api_client.post(LOGIN_URL, {"email": email, "password": password})
+    return api_client.post(LOGIN_URL, {"identifier": email, "password": password})
 
 
 # ---------------------------------------------------------------------------
@@ -45,7 +45,9 @@ class TestRegistration:
         assert response.status_code == 201
         body = response.json()
         assert body["email"] == "new.user@example.com"
-        assert body["is_email_verified"] is False
+        assert body["isEmailVerified"] is False
+        assert body["phone"] == "01812345678"
+        assert body["role"] == "customer"
         assert "password" not in body
 
         user = User.objects.get(email="new.user@example.com")
@@ -68,7 +70,7 @@ class TestRegistration:
     def test_rejects_mismatched_passwords(self, api_client):
         response = register(api_client, password_confirm="Different-Passw0rd!")
         assert response.status_code == 400
-        assert "password_confirm" in response.json()["error"]["details"]
+        assert "passwordConfirm" in response.json()["error"]["details"]
 
     @pytest.mark.parametrize("password", ["short", "password123", "12345678901"])
     def test_rejects_weak_passwords(self, api_client, password):
@@ -178,11 +180,11 @@ class TestLogin:
     def test_rejects_wrong_password(self, api_client, user):
         response = login(api_client, password="wrong-password")
         assert response.status_code == 401
-        assert response.json()["error"]["code"] == "no_active_account"
+        assert response.json()["error"]["code"] == "invalid_credentials"
 
     def test_rejects_inactive_user(self, api_client, make_user):
         make_user(is_active=False)
-        assert login(api_client).status_code == 401
+        assert login(api_client).status_code == 403
 
     def test_blocks_unverified_user_when_verification_required(self, api_client, make_user):
         make_user(is_email_verified=False)
@@ -200,7 +202,7 @@ class TestLogin:
         assert response.status_code == 400
         error = response.json()["error"]
         assert error["code"] == "validation_error"
-        assert set(error["details"]) == {"email", "password"}
+        assert set(error["details"]) == {"identifier", "password"}
 
 
 class TestRefreshAndLogout:
@@ -254,3 +256,53 @@ class TestRefreshAndLogout:
         response = api_client.get(reverse("users:me"))
         assert response.status_code == 401
         assert response.json()["error"]["code"] == "token_not_valid"
+
+
+class TestStoreAccounts:
+    def test_register_creates_linked_customer_profile(self, api_client, django_capture_on_commit_callbacks):
+        from apps.users.models import Customer
+
+        with django_capture_on_commit_callbacks(execute=True):
+            assert register(api_client).status_code == 201
+        customer = Customer.objects.get(user__email="new.user@example.com")
+        assert customer.phone == "01812345678"
+        assert customer.name == "New User"
+
+    @pytest.mark.parametrize("phone", ["12345", "02812345678", "0181234567"])
+    def test_register_rejects_non_bangladeshi_mobile(self, api_client, phone):
+        response = register(api_client, phone=phone)
+        assert response.status_code == 400
+        assert "phone" in response.json()["error"]["details"]
+
+    def test_register_rejects_phone_owned_by_another_account(self, api_client, user):
+        response = register(api_client, phone="+8801711111111")
+        assert response.status_code == 400
+        assert "phone" in response.json()["error"]["details"]
+
+    def test_login_with_phone_number(self, api_client, user):
+        response = login(api_client, email="01711111111")
+        assert response.status_code == 200
+        assert response.json()["user"]["email"] == user.email
+
+    def test_login_with_international_phone_format(self, api_client, user):
+        assert login(api_client, email="+880 1711-111111").status_code == 200
+
+    def test_unknown_account_gets_same_error_as_wrong_password(self, api_client, user):
+        unknown = login(api_client, email="ghost@example.com").json()
+        wrong = login(api_client, password="wrong-password").json()
+        assert unknown == wrong
+
+    def test_blocked_customer_cannot_sign_in(self, api_client, user):
+        user.customer.status = "blocked"
+        user.customer.save()
+        response = login(api_client)
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "account_blocked"
+
+    def test_access_token_carries_role_and_name_hints(self, api_client, admin_user):
+        import jwt
+
+        access = login(api_client, email=admin_user.email).json()["access"]
+        claims = jwt.decode(access, options={"verify_signature": False})
+        assert claims["role"] == "admin"
+        assert claims["name"] == "Ada Admin"
