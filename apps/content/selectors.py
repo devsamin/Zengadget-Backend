@@ -64,6 +64,7 @@ def build_home() -> dict:
             "type": section.type,
             "title": section.title,
             "category_id": section.category_id,
+            "active": section.active,
         }
         if section.type == HomeSection.Type.CATEGORIES:
             item["categories"] = CategorySerializer(

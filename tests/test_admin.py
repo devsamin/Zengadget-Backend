@@ -85,6 +85,23 @@ class TestDashboardAndReports:
         assert "'=HYPERLINK" in text
 
 
+@pytest.mark.parametrize("scope", ["brand", "category"])
+def test_discount_rules_round_trip_their_target(scope, manager_client, store):
+    target = store.sony if scope == "brand" else store.audio
+    url = "/api/v1/admin/discounts/"
+    created = manager_client.post(
+        url, {"name": "Sale", "scope": scope, "targetId": target.pk, "percent": 10}, format="json"
+    )
+    assert created.status_code == 201, created.content
+    listed = manager_client.get(url)
+    assert listed.status_code == 200
+    assert listed.json()[0]["targetId"] == target.pk
+    assert listed.json()[0]["targetName"] == target.name
+    patched = manager_client.patch(f"{url}{created.json()['id']}/", {"active": False}, format="json")
+    assert patched.status_code == 200, patched.content
+    assert (patched.json()["targetId"], patched.json()["active"]) == (target.pk, False)
+
+
 class TestInventory:
     def test_adjust_stock_writes_a_log(self, staff_client, staff_user, store):
         response = staff_client.post(

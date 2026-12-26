@@ -88,6 +88,10 @@ class DiscountRule(models.Model):
     def __str__(self):
         return self.name
 
+    @property
+    def target_id(self):
+        return self.brand_id if self.scope == self.Scope.BRAND else self.category_id
+
 
 class FlashSale(SingletonModel):
     active = models.BooleanField(default=False)

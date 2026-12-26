@@ -64,13 +64,6 @@ class DiscountRuleSerializer(serializers.ModelSerializer):
         target = obj.brand if obj.scope == DiscountRule.Scope.BRAND else obj.category
         return target.name if target else ""
 
-    def to_representation(self, instance):
-        data = super().to_representation(instance)
-        data["target_id"] = (
-            instance.brand_id if instance.scope == DiscountRule.Scope.BRAND else instance.category_id
-        )
-        return data
-
     def validate(self, attrs):
         scope = attrs.get("scope", getattr(self.instance, "scope", None))
         target_id = attrs.pop("target_id", None)

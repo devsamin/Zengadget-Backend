@@ -274,3 +274,16 @@ class TestAdminOrders:
 def test_coupon_model_stores_upper_case(make_coupon):
     assert make_coupon("lower").code == "LOWER"
     assert Coupon.objects.filter(code="LOWER").exists()
+
+
+@pytest.mark.parametrize("with_variant", [False, True])
+def test_cart_line_quantity_can_be_changed(with_variant, api_client, store):
+    product, variant = (store.xm4, store.blue) if with_variant else (store.bank, None)
+    type(product).objects.filter(pk=product.pk).update(stock=10)
+    if variant:
+        type(variant).objects.filter(pk=variant.pk).update(stock=10)
+    headers = {"HTTP_X_CART_TOKEN": add_to_cart(api_client, product, variant)}
+    line = api_client.get("/api/v1/cart/", **headers).json()["items"][0]
+    response = api_client.patch(f"/api/v1/cart/items/{line['id']}/", {"qty": 3}, format="json", **headers)
+    assert response.status_code == 200, response.content
+    assert response.json()["items"][0]["qty"] == 3

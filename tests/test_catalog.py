@@ -109,6 +109,8 @@ class TestResponseCache:
     def test_home_payload_in_one_call(self, api_client, store):
         body = api_client.get("/api/v1/storefront/home/").json()
         assert {"announcement", "hero", "sections"} <= body.keys()
+        # The storefront hides any section not flagged active.
+        assert all(section["active"] is True for section in body["sections"])
 
 
 class TestAdminCatalog:

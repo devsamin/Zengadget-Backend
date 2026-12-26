@@ -207,7 +207,8 @@ def add_item(cart: Cart, *, product_id: int, variant_id: int | None = None, qty:
 @transaction.atomic
 def set_quantity(cart: Cart, *, item_id: int, qty: int) -> None:
     item = (
-        CartItem.objects.select_for_update()
+        # Lock the line only: PostgreSQL cannot lock the nullable variant side of the join.
+        CartItem.objects.select_for_update(of=("self",))
         .select_related("product", "variant")
         .filter(cart=cart, pk=item_id)
         .first()
