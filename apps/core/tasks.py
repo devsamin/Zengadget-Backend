@@ -1,21 +1,53 @@
 import logging
+from email.mime.image import MIMEImage
+from functools import cache as memoize
+from pathlib import Path
 
 from celery import shared_task
 from django.core.cache import cache
-from django.core.mail import send_mail
+from django.core.mail import EmailMultiAlternatives
+
+from utils.email import LOGO_CID
 
 logger = logging.getLogger(__name__)
 
 # How long we remember that an email with a given dedupe key was sent.
 DEDUPE_TTL = 7 * 24 * 60 * 60
 
+LOGO_FILE = Path(__file__).parent / "assets" / "email-logo.png"
+
+
+@memoize
+def _logo_bytes() -> bytes:
+    return LOGO_FILE.read_bytes()
+
+
+def _build(subject: str, message: str, recipients: list[str], html: str | None) -> EmailMultiAlternatives:
+    email = EmailMultiAlternatives(subject, message, None, recipients)
+    if html:
+        email.attach_alternative(html, "text/html")
+        if f"cid:{LOGO_CID}" in html:
+            # The logo travels inside the email, so it shows without "load remote images".
+            logo = MIMEImage(_logo_bytes(), "png")
+            logo.add_header("Content-ID", f"<{LOGO_CID}>")
+            logo.add_header("Content-Disposition", "inline", filename="logo.png")
+            email.mixed_subtype = "related"
+            email.attach(logo)
+    return email
+
 
 @shared_task(bind=True, max_retries=3, default_retry_delay=30)
 def send_email(
-    self, *, subject: str, message: str, recipient_list: list[str], dedupe_key: str | None = None
+    self,
+    *,
+    subject: str,
+    message: str,
+    recipient_list: list[str],
+    html_message: str | None = None,
+    dedupe_key: str | None = None,
 ) -> None:
     """
-    Send a plain-text email, retrying transient failures when running on a worker.
+    Send an email (plain text, plus HTML when given), retrying transient failures when running on a worker.
 
     Idempotency: with `acks_late` a task can run twice (worker crash, broker redelivery). When a
     `dedupe_key` is given (e.g. "order-placed:ZG-10501") we claim it atomically in Redis with
@@ -30,7 +62,7 @@ def send_email(
         logger.info("Skipping duplicate email %s", dedupe_key)
         return
     try:
-        send_mail(subject, message, None, recipient_list, fail_silently=False)
+        _build(subject, message, recipient_list, html_message).send(fail_silently=False)
     except Exception as exc:
         if claim:
             cache.delete(claim)

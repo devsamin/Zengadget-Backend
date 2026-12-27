@@ -1,5 +1,6 @@
 from rest_framework import serializers
 
+from apps.cart.serializers import ItemIdsField
 from apps.users.serializers import PhoneField
 
 from .models import DeliveryArea, Order, OrderStatus, PaymentMethod
@@ -20,6 +21,7 @@ class ShippingSerializer(serializers.Serializer):
 class CheckoutSerializer(serializers.Serializer):
     shipping = ShippingSerializer()
     payment_method = serializers.ChoiceField(choices=PaymentMethod.choices)
+    item_ids = ItemIdsField()
 
 
 class OrderItemSerializer(serializers.Serializer):

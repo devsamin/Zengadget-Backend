@@ -287,3 +287,60 @@ def test_cart_line_quantity_can_be_changed(with_variant, api_client, store):
     response = api_client.patch(f"/api/v1/cart/items/{line['id']}/", {"qty": 3}, format="json", **headers)
     assert response.status_code == 200, response.content
     assert response.json()["items"][0]["qty"] == 3
+
+
+class TestBuyingPartOfTheCart:
+    """The shopper ticks some lines; only those are totalled, ordered and removed."""
+
+    @pytest.fixture
+    def cart(self, api_client, store):
+        token = add_to_cart(api_client, store.bank)
+        add_to_cart(api_client, store.xm4, variant=store.blue, token=token)
+        items = api_client.get(CART, HTTP_X_CART_TOKEN=token).json()["items"]
+        return token, {i["name"]: i["id"] for i in items}
+
+    def order(self, client, token, item_ids):
+        body = {"shipping": SHIPPING, "paymentMethod": "cod", "itemIds": item_ids}
+        return client.post("/api/v1/checkout/", body, format="json", HTTP_X_CART_TOKEN=token)
+
+    def test_only_chosen_lines_are_ordered(self, api_client, store, cart):
+        token, ids = cart
+        chosen = ids["Anker PowerCore"]
+        preview = api_client.get(CART, {"items": chosen}, HTTP_X_CART_TOKEN=token).json()
+        assert (preview["subtotal"], preview["delivery"], preview["itemCount"]) == (4500, 70, 1)
+
+        response = self.order(api_client, token, [chosen])
+        assert response.status_code == 201, response.json()
+        order = response.json()["order"]
+        assert [i["name"] for i in order["items"]] == ["Anker PowerCore"]
+        assert order["total"] == preview["total"]
+        left = api_client.get(CART, HTTP_X_CART_TOKEN=token).json()["items"]
+        assert [i["name"] for i in left] == ["Sony XM4"]
+        store.blue.refresh_from_db()
+        assert store.blue.stock == 2  # the line kept for later reserves nothing
+
+    def test_coupon_minimum_counts_chosen_lines_only(self, api_client, cart, make_coupon):
+        make_coupon("MIN", min_spend=10000)
+        token, ids = cart
+        url = f"{CART}coupon/"
+        body = {"code": "MIN", "itemIds": [ids["Anker PowerCore"]]}
+        assert api_client.put(url, body, format="json", HTTP_X_CART_TOKEN=token).status_code == 400
+        body["itemIds"] = [ids["Sony XM4"]]
+        assert api_client.put(url, body, format="json", HTTP_X_CART_TOKEN=token).status_code == 200
+        # Applied for the headphones, it cannot then be used on the power bank alone.
+        assert self.order(api_client, token, [ids["Anker PowerCore"]]).status_code == 400
+
+    def test_lines_of_another_cart_are_refused(self, api_client, store, cart):
+        token, ids = cart
+        other = add_to_cart(client_for(None), store.bank)
+        assert self.order(api_client, other, [ids["Anker PowerCore"]]).status_code == 400
+        assert self.order(api_client, token, []).status_code == 400
+        assert Order.objects.count() == 0
+
+    def test_unavailable_line_kept_for_later_does_not_block(self, api_client, store, cart):
+        token, ids = cart
+        Product.objects.filter(pk=store.xm4.pk).update(status=Product.Status.DRAFT)
+        assert self.order(api_client, token, [ids["Anker PowerCore"]]).status_code == 201
+
+    def test_bad_ids_in_the_query(self, api_client, cart):
+        assert api_client.get(CART, {"items": "1,x"}, HTTP_X_CART_TOKEN=cart[0]).status_code == 400

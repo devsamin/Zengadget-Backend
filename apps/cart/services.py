@@ -151,13 +151,18 @@ def calculate(lines: list[Line], *, coupon_code: str, area: str, customer=None) 
     }
 
 
-def view_cart(cart: Cart | None, *, area: str = "inside", customer=None) -> CartView:
+def view_cart(
+    cart: Cart | None, *, area: str = "inside", customer=None, item_ids: list[int] | None = None
+) -> CartView:
+    """With `item_ids`, the cart as if it held only those lines (the ones being bought now)."""
     if cart is None:
         return CartView(
             cart=None, area=area, **{k: v for k, v in calculate([], coupon_code="", area=area).items()}
         )
     items = list(CartItem.objects.filter(cart=cart).select_related("variant"))
     lines = resolve_lines(items)
+    if item_ids is not None:
+        lines = [line for line in lines if line.item.pk in item_ids]
     totals = calculate(lines, coupon_code=cart.coupon_code, area=area, customer=customer)
     return CartView(cart=cart, lines=lines, area=area, **totals)
 
@@ -236,10 +241,10 @@ def clear(cart: Cart) -> None:
     cart.save(update_fields=["coupon_code", "updated_at"])
 
 
-def apply_coupon(cart: Cart, *, code: str, customer=None) -> CouponResult:
+def apply_coupon(cart: Cart, *, code: str, customer=None, item_ids: list[int] | None = None) -> CouponResult:
+    """With `item_ids`, the minimum spend is checked against those lines only."""
     code = code.strip().upper()
-    items = list(CartItem.objects.filter(cart=cart).select_related("variant"))
-    subtotal = sum(line.line_total for line in resolve_lines(items))
+    subtotal = view_cart(cart, item_ids=item_ids).subtotal
     result = evaluate_coupon(find_coupon(code), subtotal, customer=customer)
     if not result.ok:
         raise ValidationError({"code": [result.message]}, code="invalid_coupon")

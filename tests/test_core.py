@@ -90,7 +90,7 @@ class TestTasks:
         assert list(OneTimePassword.objects.all()) == [active]
 
     def test_send_email_failure_is_logged_without_body(self, caplog):
-        with mock.patch("apps.core.tasks.send_mail", side_effect=OSError("smtp down")):
+        with mock.patch("apps.core.tasks.EmailMultiAlternatives.send", side_effect=OSError("smtp down")):
             send_email.delay(subject="Code", message="Your code is: 123456", recipient_list=["a@b.co"])
         assert "Failed to send email" in caplog.text
         assert "123456" not in caplog.text

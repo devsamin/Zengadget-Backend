@@ -71,8 +71,18 @@ class SetQtySerializer(serializers.Serializer):
     qty = serializers.IntegerField(min_value=1, max_value=99)
 
 
+class ItemIdsField(serializers.ListField):
+    """Ids of the cart lines being bought now; the others stay in the cart."""
+
+    child = serializers.IntegerField()
+
+    def __init__(self, **kwargs):
+        super().__init__(**{"required": False, "allow_empty": False, "max_length": 200, **kwargs})
+
+
 class CouponCodeSerializer(serializers.Serializer):
     code = serializers.CharField(max_length=32)
+    item_ids = ItemIdsField()
 
 
 class WishlistAddSerializer(serializers.Serializer):

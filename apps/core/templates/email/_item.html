@@ -1,0 +1,5 @@
+{% load email_extras %}{% with src=image|public_image %}<tr>
+{% if src %}<td width="60" valign="top" style="padding:14px 14px 14px 0;border-bottom:1px solid #e8e9e6;"><img src="{{ src }}" alt="" width="60" height="60" style="display:block;width:60px;height:60px;border-radius:10px;border:1px solid #e8e9e6;object-fit:cover;"></td>{% endif %}
+<td valign="top"{% if not src %} colspan="2"{% endif %} style="padding:14px 12px 14px 0;border-bottom:1px solid #e8e9e6;font-size:14px;line-height:1.5;"><strong style="color:#16181c;">{{ name }}</strong><br><span style="font-size:13px;color:#636973;">{% if variant %}{{ variant }} &middot; {% endif %}{{ price|taka }} &times; {{ qty }}</span></td>
+<td valign="top" align="right" style="padding:14px 0;border-bottom:1px solid #e8e9e6;font-size:14px;line-height:1.5;font-weight:700;white-space:nowrap;">{{ price|times:qty|taka }}</td>
+</tr>{% endwith %}

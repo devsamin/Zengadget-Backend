@@ -109,6 +109,10 @@ class OrderItem(models.Model):
     def __str__(self):
         return f"{self.qty} x {self.name}"
 
+    @property
+    def line_total(self) -> int:
+        return self.price * self.qty
+
 
 class OrderEvent(models.Model):
     """Status history shown on the order timeline (frontend `OrderEvent`)."""

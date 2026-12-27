@@ -116,8 +116,19 @@ def _existing_for_key(key: str, *, user, phone: str) -> Order | None:
     return order
 
 
-def place_order(*, user, cart: Cart | None, shipping: dict, payment_method: str, idempotency_key: str | None):
-    """Returns (order, created)."""
+def place_order(
+    *,
+    user,
+    cart: Cart | None,
+    shipping: dict,
+    payment_method: str,
+    idempotency_key: str | None,
+    item_ids: list[int] | None = None,
+):
+    """
+    Returns (order, created). `item_ids` orders only those cart lines and leaves the rest in the
+    cart for later; without it the whole cart is ordered.
+    """
     if idempotency_key:
         existing = _existing_for_key(idempotency_key, user=user, phone=shipping["phone"])
         if existing:
@@ -137,6 +148,7 @@ def place_order(*, user, cart: Cart | None, shipping: dict, payment_method: str,
             shipping=shipping,
             payment_method=payment_method,
             idempotency_key=idempotency_key,
+            item_ids=item_ids,
         )
     except IntegrityError:
         # The same Idempotency-Key committed in a parallel request: return that order.
@@ -151,7 +163,7 @@ def place_order(*, user, cart: Cart | None, shipping: dict, payment_method: str,
 
 
 @transaction.atomic
-def _place_order_locked(*, user, cart, shipping, payment_method, idempotency_key) -> Order:
+def _place_order_locked(*, user, cart, shipping, payment_method, idempotency_key, item_ids) -> Order:
     store = StoreSettings.load()  # fresh row: an admin may have just switched a method off
     if not store.payment_enabled(payment_method):
         raise ValidationError({"payment_method": ["That payment method is not available right now."]})
@@ -159,8 +171,12 @@ def _place_order_locked(*, user, cart, shipping, payment_method, idempotency_key
     items = list(CartItem.objects.filter(cart=cart).select_related("variant"))
     if not items:
         raise ValidationError({"cart": ["Your cart is empty."]}, code="cart_empty")
+    wanted = len(items)
+    if item_ids is not None:
+        wanted = len(set(item_ids))
+        items = [item for item in items if item.pk in item_ids]
     lines = resolve_lines(items)
-    if len(lines) != len(items):
+    if len(lines) != wanted:
         raise ValidationError(
             {"cart": ["Some items in your cart are no longer available. Please review your cart."]},
             code="cart_changed",
@@ -223,7 +239,7 @@ def _place_order_locked(*, user, cart, shipping, payment_method, idempotency_key
     if coupon:
         redeem_coupon(coupon=coupon, customer=customer, order=order)
 
-    CartItem.objects.filter(cart=cart).delete()
+    CartItem.objects.filter(pk__in=[line.item.pk for line in lines]).delete()
     cart.coupon_code = ""
     cart.save(update_fields=["coupon_code", "updated_at"])
 
@@ -310,30 +326,46 @@ def mark_paid(*, order: Order, note: str) -> None:
 # ---------------------------------------------------------------------------
 # Customer emails (queued after commit, deduplicated per order + event)
 # ---------------------------------------------------------------------------
-SUBJECTS = {
-    "placed": "We received your order {number}",
-    "paid": "Payment received for {number}",
-    "confirmed": "Your order {number} is confirmed",
-    "processing": "We are packing your order {number}",
-    "shipped": "Your order {number} is on its way",
-    "delivered": "Your order {number} was delivered",
-    "cancelled": "Your order {number} was cancelled",
-    "returned": "Return processed for {number}",
+# event -> (subject, heading inside the email)
+CUSTOMER_EMAILS = {
+    "placed": ("We received your order {number}", "Thank you for your order!"),
+    "paid": ("Payment received for {number}", "Payment received"),
+    "confirmed": ("Your order {number} is confirmed", "Your order is confirmed"),
+    "processing": ("We are packing your order {number}", "We are packing your order"),
+    "shipped": ("Your order {number} is on its way", "Your order is on its way"),
+    "delivered": ("Your order {number} was delivered", "Your order was delivered"),
+    "cancelled": ("Your order {number} was cancelled", "Your order was cancelled"),
+    "returned": ("Return processed for {number}", "Your return is processed"),
 }
+PROGRESS = [S.PENDING, S.CONFIRMED, S.PROCESSING, S.SHIPPED, S.DELIVERED]
+
+
+def _progress(order: Order) -> list[dict]:
+    """The steps of the order for the progress bar; empty once it is cancelled or returned."""
+    if order.status not in PROGRESS:
+        return []
+    reached = PROGRESS.index(order.status)
+    return [
+        {"label": step.label, "done": i <= reached, "next_done": i < reached}
+        for i, step in enumerate(PROGRESS)
+    ]
 
 
 def _email_customer(order: Order, event: str) -> None:
     from django.conf import settings
 
     to = order.ship_email or order.customer.email
-    if not to or event not in SUBJECTS:
+    if not to or event not in CUSTOMER_EMAILS:
         return
+    subject, heading = CUSTOMER_EMAILS[event]
     send_templated_email(
-        subject=SUBJECTS[event].format(number=order.number),
+        subject=subject.format(number=order.number),
         template_name="orders/emails/order_update.txt",
         context={
             "order": order,
             "event": event,
+            "heading": heading,
+            "progress": _progress(order),
             "items": list(order.items.all()),
             "track_url": f"{settings.FRONTEND_URL}/track-order?order={order.number}",
         },

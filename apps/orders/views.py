@@ -80,6 +80,7 @@ class CheckoutView(APIView):
             shipping=data["shipping"],
             payment_method=data["payment_method"],
             idempotency_key=key,
+            item_ids=data.get("item_ids"),
         )
 
         payment = None

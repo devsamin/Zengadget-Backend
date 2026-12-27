@@ -1,0 +1,14 @@
+{% extends "email/base.html" %}{% load email_extras %}
+{% block preheader %}Your items are still in your cart. Prices and stock can change.{% endblock %}
+{% block eyebrow %}Your cart{% endblock %}
+{% block heading %}You left something behind{% endblock %}
+{% block content %}
+<p style="margin:0;">Hi{% if user.full_name %} {{ user.full_name }}{% endif %},</p>
+<p style="margin:10px 0 18px;">Your items are still waiting in your cart. Prices and stock can change, so finish your order soon.</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+{% for line in view.lines %}{% include "email/_item.html" with name=line.product.name variant=line.item.variant.name image=line.product.images.0 price=line.unit_price qty=line.item.qty only %}{% endfor %}
+</table>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:16px 0 0;font-size:17px;line-height:1.5;font-weight:800;"><tr><td>Subtotal</td><td align="right">{{ view.subtotal|taka }}</td></tr></table>
+{% include "email/_button.html" with url=cart_url label="Return to your cart" only %}
+{% endblock %}
+{% block reason %}You received this reminder because you have items in your cart at {{ brand.name }}.{% endblock %}

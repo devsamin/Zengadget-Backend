@@ -3,7 +3,7 @@ import contextlib
 from django.db import IntegrityError
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -30,6 +30,10 @@ AREA_PARAM = OpenApiParameter(
     "area", str, enum=["inside", "outside"], description="Delivery area (default inside)."
 )
 
+ITEMS_PARAM = OpenApiParameter(
+    "items", str, description="Comma-separated line ids: show and total only these lines."
+)
+
 
 class CartBaseView(APIView):
     """
@@ -54,11 +58,11 @@ class CartBaseView(APIView):
     def customer(self):
         return Customer.objects.filter(user_id=self.user_id).first() if self.user_id else None
 
-    def respond(self, cart, code=status.HTTP_200_OK):
+    def respond(self, cart, code=status.HTTP_200_OK, item_ids=None):
         area = self.request.query_params.get("area", "inside")
         area = area if area in ("inside", "outside") else "inside"
         customer = self.customer() if cart is not None and cart.coupon_code else None
-        view = services.view_cart(cart, area=area, customer=customer)
+        view = services.view_cart(cart, area=area, customer=customer, item_ids=item_ids)
         response = Response(CartSerializer(view).data, status=code)
         if view.cart is not None and not view.cart.user_id:
             response["X-Cart-Token"] = str(view.cart.pk)
@@ -67,10 +71,15 @@ class CartBaseView(APIView):
 
 @extend_schema(tags=["cart"], parameters=[CART_TOKEN_HEADER, AREA_PARAM])
 class CartView(CartBaseView):
-    @extend_schema(responses=CartSerializer)
+    @extend_schema(responses=CartSerializer, parameters=[ITEMS_PARAM])
     def get(self, request):
         """The cart with live prices, coupon result, delivery charge and totals."""
-        return self.respond(self.cart())
+        raw = request.query_params.get("items")
+        try:
+            item_ids = None if raw is None else [int(i) for i in raw.split(",") if i]
+        except ValueError:
+            raise ValidationError({"items": ["Use comma-separated line ids."]}) from None
+        return self.respond(self.cart(), item_ids=item_ids)
 
     @extend_schema(responses=CartSerializer)
     def delete(self, request):
@@ -126,7 +135,7 @@ class CartCouponView(CartBaseView):
         serializer = CouponCodeSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         cart = self.cart(create=True)
-        services.apply_coupon(cart, code=serializer.validated_data["code"], customer=self.customer())
+        services.apply_coupon(cart, **serializer.validated_data, customer=self.customer())
         return self.respond(cart)
 
     @extend_schema(responses=CartSerializer)

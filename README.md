@@ -78,6 +78,11 @@ for the UI.
 All emails are Celery tasks on their own `emails` queue. Each is deduplicated, so a retry never
 sends the same email twice.
 
+Customer emails (codes, orders, cart reminder) share the branded layout in
+`apps/core/templates/email/base.html`. Each has a `.txt` and an `.html` template side by side. The
+logo is attached to the email (`apps/core/assets/email-logo.png`); a logo uploaded in the admin
+settings replaces it. Product pictures appear once `FRONTEND_URL` is a public https address.
+
 ## Payments (SSLCommerz)
 
 1. `POST /api/v1/checkout/` with `paymentMethod: bkash|nagad|card` creates the order and returns

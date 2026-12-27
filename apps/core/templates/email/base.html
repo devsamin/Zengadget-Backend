@@ -1,0 +1,54 @@
+{% comment %}
+Shared layout of every customer email. Mail apps ignore most modern CSS, so this is built from
+tables with inline styles; the <style> block only holds extras for phones.
+Blocks: preheader (inbox preview line), eyebrow, heading, content, reason.
+{% endcomment %}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="supported-color-schemes" content="light">
+<meta name="format-detection" content="telephone=no, date=no, address=no, email=no">
+<title>{{ brand.name }}</title>
+<style>
+  :root { color-scheme: light; supported-color-schemes: light; }
+  a { color: #5c6907; }
+  @media (max-width: 480px) {
+    .outer { padding: 0 !important; }
+    .card { border-radius: 0 !important; }
+    .pad { padding-left: 22px !important; padding-right: 22px !important; }
+    .h1 { font-size: 23px !important; }
+    .code { font-size: 32px !important; letter-spacing: 7px !important; padding-left: 7px !important; }
+    .step { font-size: 10px !important; }
+    .btn { display: block !important; }
+    .half { display: block !important; width: 100% !important; box-sizing: border-box; padding: 0 0 14px !important; }
+  }
+</style>
+</head>
+<body style="margin:0;padding:0;background-color:#f4f5f3;-webkit-text-size-adjust:100%;">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;font-size:1px;line-height:1px;color:#f4f5f3;">{% block preheader %}{% endblock %}{% for _ in "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" %}&#8199;&#847;{% endfor %}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f4f5f3" style="background-color:#f4f5f3;">
+<tr><td class="outer" align="center" style="padding:32px 12px;">
+<table role="presentation" class="card" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background-color:#ffffff;border-radius:18px;overflow:hidden;font-family:'Plus Jakarta Sans','Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#16181c;">
+  <tr><td align="center" bgcolor="{% if brand.uploaded_logo %}#ffffff{% else %}#16181c{% endif %}" style="padding:26px 24px;background-color:{% if brand.uploaded_logo %}#ffffff{% else %}#16181c{% endif %};">
+    <a href="{{ brand.url }}" style="text-decoration:none;color:#bace27;font-size:22px;font-weight:800;"><img src="{{ brand.logo_src }}" alt="{{ brand.name }}" {% if brand.uploaded_logo %}height="44" style="display:block;border:0;height:44px;width:auto;max-width:220px;"{% else %}width="190" height="45" style="display:block;border:0;width:190px;height:45px;"{% endif %}></a>
+  </td></tr>
+  <tr><td height="4" bgcolor="#bace27" style="height:4px;line-height:4px;font-size:0;background-color:#bace27;">&nbsp;</td></tr>
+  <tr><td class="pad" style="padding:36px 40px 40px;font-size:15px;line-height:1.65;">
+    <p style="margin:0 0 6px;font-size:12px;line-height:1.4;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:#5c6907;">{% block eyebrow %}{% endblock %}</p>
+    <h1 class="h1" style="margin:0 0 16px;font-size:27px;line-height:1.25;font-weight:800;letter-spacing:-0.4px;color:#16181c;">{% block heading %}{% endblock %}</h1>
+    {% block content %}{% endblock %}
+  </td></tr>
+  <tr><td class="pad" align="center" bgcolor="#fafbf7" style="padding:26px 40px 30px;background-color:#fafbf7;border-top:1px solid #e8e9e6;font-size:13px;line-height:1.7;color:#636973;">
+    <p style="margin:0 0 4px;font-size:14px;font-weight:700;color:#16181c;">Need help? We are here for you.</p>
+    <p style="margin:0 0 14px;">{% if brand.phone %}<a href="tel:{{ brand.phone|cut:' ' }}" style="color:#5c6907;font-weight:600;text-decoration:none;">{{ brand.phone }}</a>{% endif %}{% if brand.phone and brand.email %} &nbsp;&middot;&nbsp; {% endif %}{% if brand.email %}<a href="mailto:{{ brand.email }}" style="color:#5c6907;font-weight:600;text-decoration:none;">{{ brand.email }}</a>{% endif %}</p>
+    {% if brand.social %}<p style="margin:0 0 14px;">{% for name, url in brand.social %}<a href="{{ url }}" style="color:#16181c;font-weight:600;text-decoration:none;">{{ name }}</a>{% if not forloop.last %} &nbsp;&middot;&nbsp; {% endif %}{% endfor %}</p>{% endif %}
+    <p style="margin:0;font-size:12px;"><strong style="color:#16181c;">{{ brand.name }}</strong>{% if brand.tagline %} &middot; {{ brand.tagline }}{% endif %}{% if brand.address %}<br>{{ brand.address }}{% endif %}</p>
+    <p style="margin:12px 0 0;font-size:11px;line-height:1.6;color:#6f7580;">{% block reason %}{% endblock %}</p>
+  </td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>
