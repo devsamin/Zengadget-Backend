@@ -19,6 +19,7 @@ urlpatterns = [
     path("auth/email/resend/", views.ResendVerificationView.as_view(), name="email-resend"),
     path("auth/password/forgot/", views.ForgotPasswordView.as_view(), name="password-forgot"),
     path("auth/password/reset/", views.ResetPasswordView.as_view(), name="password-reset"),
+    path("auth/invite/accept/", views.AcceptInvitationView.as_view(), name="invite-accept"),
     path("auth/password/change/", views.ChangePasswordView.as_view(), name="password-change"),
     # The signed-in user
     path("users/me/", views.MeView.as_view(), name="me"),

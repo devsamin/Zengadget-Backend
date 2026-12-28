@@ -3,7 +3,7 @@
 {% block eyebrow %}Order {{ order.number }}{% endblock %}
 {% block heading %}{{ heading }}{% endblock %}
 {% block content %}
-<p style="margin:0;">Hi {{ order.ship_name }},</p>
+<p style="margin:0;">{% with name=order.ship_name|person_name %}Hi{% if name %} {{ name }}{% endif %},{% endwith %}</p>
 <p style="margin:10px 0 0;">{% include "orders/emails/_message.txt" %}</p>
 {% if progress %}
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:28px 0 0;table-layout:fixed;"><tr>
@@ -29,8 +29,8 @@
 </table>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:26px 0 0;"><tr><td bgcolor="#f7f8f5" style="padding:20px 20px 18px;background-color:#f7f8f5;border-radius:14px;">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="font-size:14px;line-height:1.55;"><tr>
-    <td class="half" width="55%" valign="top" style="padding:0 16px 0 0;"><strong style="font-size:12px;color:#636973;">Delivery to</strong><br><strong>{{ order.ship_name }}</strong><br>{{ order.ship_address }}, {{ order.ship_city }}<br>{{ order.ship_phone }}</td>
-    <td class="half" width="45%" valign="top"><strong style="font-size:12px;color:#636973;">Payment</strong><br><strong>{{ order.get_payment_method_display }}</strong><br>{% if order.paid %}Paid{% elif event == "cancelled" or event == "returned" %}Not charged{% elif order.payment_method == "cod" %}Pay {{ order.total|taka }} on delivery{% else %}Waiting for payment{% endif %}</td>
+    <td class="half" width="55%" valign="top" style="padding:0 16px 0 0;"><strong style="font-size:12px;color:#636973;">Delivery to</strong><br><strong>{{ order.ship_name|person_name }}</strong><br>{{ order.ship_address|without_links }}, {{ order.ship_city|without_links }}<br>{{ order.ship_phone }}</td>
+    <td class="half" width="45%" valign="top"><strong style="font-size:12px;color:#636973;">Payment</strong><br><strong>{{ order.get_payment_method_display }}</strong><br>{% if order.paid %}Paid{% elif event == "cancelled" or event == "returned" %}{% if order.payment_method == "cod" %}Not charged{% else %}No payment received{% endif %}{% elif order.payment_method == "cod" %}Pay {{ order.total|taka }} on delivery{% else %}Waiting for payment{% endif %}</td>
   </tr></table>
 </td></tr></table>
 {% if progress %}{% include "email/_button.html" with url=track_url label="Track your order" only %}{% else %}{% include "email/_button.html" with url=track_url label="View your order" only %}{% endif %}

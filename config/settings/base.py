@@ -6,6 +6,7 @@ from a local `.env` file). Environment modules (development / production / test)
 everything from here and override only what differs.
 """
 
+import os
 from datetime import timedelta
 from pathlib import Path
 
@@ -14,13 +15,18 @@ from celery.schedules import crontab
 from corsheaders.defaults import default_headers
 from django.core.exceptions import ImproperlyConfigured
 
+from utils.settings_validation import is_remote_host
+
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
 env = environ.Env()
-# Real environment variables always win over values in .env (read_env uses setdefault).
+# `.env` holds development values. Production reads real environment variables only, so a
+# development secret can never slip in. Elsewhere real variables win over .env (setdefault).
 env_file = BASE_DIR / ".env"
-if env_file.exists():
+if env_file.exists() and os.environ.get("DJANGO_SETTINGS_MODULE") != "config.settings.production":
     env.read_env(str(env_file))
+
+IS_PRODUCTION = False  # config.settings.production sets it to True
 
 # ---------------------------------------------------------------------------
 # Core
@@ -124,6 +130,10 @@ DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
 # Neon's pooled endpoint (PgBouncer, transaction mode) cannot keep server-side cursors open
 # between transactions.
 DATABASES["default"]["DISABLE_SERVER_SIDE_CURSORS"] = True
+# Over the internet, always encrypt. libpq's own default ("prefer") may silently fall back to
+# plain text. `sslmode` in DATABASE_URL wins.
+if is_remote_host(DATABASES["default"].get("HOST")):
+    DATABASES["default"].setdefault("OPTIONS", {}).setdefault("sslmode", "require")
 # Fail fast instead of hanging when the database is unreachable (seconds).
 DATABASES["default"].setdefault("OPTIONS", {}).setdefault(
     "connect_timeout", env.int("DB_CONNECT_TIMEOUT", default=5)
@@ -135,6 +145,11 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # Authentication
 # ---------------------------------------------------------------------------
 AUTH_USER_MODEL = "users.User"
+AUTHENTICATION_BACKENDS = [
+    "django.contrib.auth.backends.ModelBackend",
+    # Django's /admin site for accounts with the Admin role (they are not superusers).
+    "apps.users.backends.AdminRoleBackend",
+]
 
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
@@ -155,6 +170,7 @@ REQUIRE_EMAIL_VERIFICATION = env.bool("REQUIRE_EMAIL_VERIFICATION", default=True
 OTP_LENGTH = env.int("OTP_LENGTH", default=6)
 OTP_EXPIRY_MINUTES = env.int("OTP_EXPIRY_MINUTES", default=10)
 OTP_MAX_ATTEMPTS = env.int("OTP_MAX_ATTEMPTS", default=5)
+STAFF_INVITE_EXPIRY_HOURS = env.int("STAFF_INVITE_EXPIRY_HOURS", default=48)
 OTP_RESEND_COOLDOWN_SECONDS = env.int("OTP_RESEND_COOLDOWN_SECONDS", default=60)
 
 # ---------------------------------------------------------------------------
@@ -183,7 +199,7 @@ STORAGES = {
 # Django REST Framework
 # ---------------------------------------------------------------------------
 REST_FRAMEWORK = {
-    "DEFAULT_AUTHENTICATION_CLASSES": ("rest_framework_simplejwt.authentication.JWTAuthentication",),
+    "DEFAULT_AUTHENTICATION_CLASSES": ("apps.users.authentication.RoleAwareJWTAuthentication",),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
     # The frontend speaks camelCase (TypeScript); Python code stays snake_case.
     "DEFAULT_RENDERER_CLASSES": ("utils.camelcase.CamelCaseJSONRenderer",),

@@ -1,3 +1,4 @@
+from django.core.validators import URLValidator
 from rest_framework import serializers
 
 from apps.catalog.models import Category
@@ -19,11 +20,22 @@ class PaymentsSerializer(serializers.Serializer):
     card = serializers.BooleanField(source="payment_card")
 
 
+class SocialLinkField(serializers.CharField):
+    """Empty (link hidden) or a complete https:// address."""
+
+    default_validators = [
+        URLValidator(schemes=["https"], message="Enter a full link starting with https://.")
+    ]
+
+    def __init__(self, **kwargs):
+        super().__init__(allow_blank=True, max_length=300, **kwargs)
+
+
 class SocialSerializer(serializers.Serializer):
-    facebook = serializers.CharField(allow_blank=True, max_length=300)
-    instagram = serializers.CharField(allow_blank=True, max_length=300)
-    youtube = serializers.CharField(allow_blank=True, max_length=300)
-    tiktok = serializers.CharField(allow_blank=True, max_length=300)
+    facebook = SocialLinkField()
+    instagram = SocialLinkField()
+    youtube = SocialLinkField()
+    tiktok = SocialLinkField()
 
 
 class SeoSerializer(serializers.Serializer):

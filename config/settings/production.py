@@ -2,11 +2,12 @@
 
 from django.core.exceptions import ImproperlyConfigured
 
-from utils.settings_validation import validate_production_settings
+from utils.settings_validation import validate_production_database, validate_production_settings
 
 from .base import *  # noqa: F403
-from .base import MIDDLEWARE, STORAGES, env
+from .base import DATABASES, MIDDLEWARE, STORAGES, env
 
+IS_PRODUCTION = True
 DEBUG = False
 
 # --- HTTPS / security headers -------------------------------------------------------------
@@ -44,6 +45,9 @@ API_DOCS_ENABLED = env.bool("API_DOCS_ENABLED", default=False)
 LOGGING["handlers"]["console"]["formatter"] = env("LOG_FORMAT", default="json")  # noqa: F405
 
 # --- Fail fast on unsafe configuration (messages never include secret values) ----------
-_errors = validate_production_settings(globals())
+_errors = [
+    *validate_production_settings(globals()),
+    *validate_production_database(DATABASES["default"], url_is_set=bool(env("DATABASE_URL", default=""))),
+]
 if _errors:
     raise ImproperlyConfigured("Unsafe production configuration:\n- " + "\n- ".join(_errors))

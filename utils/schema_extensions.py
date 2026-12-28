@@ -6,7 +6,12 @@ point it at the existing `jwtAuth` scheme instead of registering a second, dupli
 scheme: Swagger then asks for the token once and uses it everywhere.
 """
 
+from drf_spectacular.contrib.rest_framework_simplejwt import SimpleJWTScheme
 from drf_spectacular.extensions import OpenApiAuthenticationExtension
+
+
+class RoleAwareJWTScheme(SimpleJWTScheme):
+    target_class = "apps.users.authentication.RoleAwareJWTAuthentication"
 
 
 class StatelessJWTScheme(OpenApiAuthenticationExtension):

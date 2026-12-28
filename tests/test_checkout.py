@@ -299,9 +299,59 @@ class TestBuyingPartOfTheCart:
         items = api_client.get(CART, HTTP_X_CART_TOKEN=token).json()["items"]
         return token, {i["name"]: i["id"] for i in items}
 
-    def order(self, client, token, item_ids):
-        body = {"shipping": SHIPPING, "paymentMethod": "cod", "itemIds": item_ids}
-        return client.post("/api/v1/checkout/", body, format="json", HTTP_X_CART_TOKEN=token)
+    def order(self, client, token, item_ids, **headers):
+        body = {"shipping": SHIPPING, "paymentMethod": "cod"}
+        if item_ids is not None:
+            body["itemIds"] = item_ids
+        return client.post("/api/v1/checkout/", body, format="json", HTTP_X_CART_TOKEN=token, **headers)
+
+    def test_same_key_and_lines_return_the_same_order(self, api_client, cart):
+        token, ids = cart
+        chosen = [ids["Anker PowerCore"]]
+        first = self.order(api_client, token, chosen, HTTP_IDEMPOTENCY_KEY="same")
+        second = self.order(api_client, token, chosen, HTTP_IDEMPOTENCY_KEY="same")
+        assert (first.status_code, second.status_code) == (201, 200)
+        assert first.json()["order"]["id"] == second.json()["order"]["id"]
+
+    @pytest.mark.parametrize("again", [["Sony XM4"], ["Anker PowerCore", "Sony XM4"], None])
+    def test_same_key_for_other_lines_is_refused(self, api_client, cart, again):
+        token, ids = cart
+        first = self.order(api_client, token, [ids["Anker PowerCore"]], HTTP_IDEMPOTENCY_KEY="same")
+        assert first.status_code == 201
+        wanted = [ids[name] for name in again] if again else None
+        response = self.order(api_client, token, wanted, HTTP_IDEMPOTENCY_KEY="same")
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "idempotency_key_reused"
+        assert Order.objects.count() == 1
+        # A new key orders the remaining line.
+        left = [ids["Sony XM4"]]
+        assert self.order(api_client, token, left, HTTP_IDEMPOTENCY_KEY="new").status_code == 201
+
+    def test_same_key_for_fewer_lines_is_refused(self, api_client, cart):
+        token, ids = cart
+        both = list(ids.values())
+        assert self.order(api_client, token, both, HTTP_IDEMPOTENCY_KEY="same").status_code == 201
+        assert self.order(api_client, token, both[:1], HTTP_IDEMPOTENCY_KEY="same").status_code == 409
+
+    def test_kept_lines_can_be_reminded_about_again(self, auth_client, user, store, mailoutbox):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from apps.cart.models import Cart
+        from apps.cart.tasks import send_abandoned_cart_reminders
+
+        add_to_cart(auth_client, store.bank)
+        add_to_cart(auth_client, store.xm4, variant=store.blue)
+        Cart.objects.filter(user=user).update(reminder_sent_at=timezone.now())
+        ids = {i["name"]: i["id"] for i in auth_client.get(CART).json()["items"]}
+        body = {"shipping": SHIPPING, "paymentMethod": "cod", "itemIds": [ids["Anker PowerCore"]]}
+        assert auth_client.post("/api/v1/checkout/", body, format="json").status_code == 201
+
+        cart = Cart.objects.get(user=user)
+        assert cart.reminder_sent_at is None
+        Cart.objects.filter(pk=cart.pk).update(updated_at=timezone.now() - timedelta(days=1))
+        assert send_abandoned_cart_reminders() == 1
 
     def test_only_chosen_lines_are_ordered(self, api_client, store, cart):
         token, ids = cart

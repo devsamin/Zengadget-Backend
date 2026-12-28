@@ -13,6 +13,15 @@ INSECURE_EMAIL_BACKENDS = {
 }
 
 
+WEAK_SSL_MODES = {"disable", "allow", "prefer"}
+
+
+def is_remote_host(host: str | None) -> bool:
+    """Is the database reached over the internet? Docker services and private hosts have no dot."""
+    host = host or ""
+    return "." in host and not host.startswith(("/", "127.")) and host != "host.docker.internal"
+
+
 def _is_weak_key(value: str) -> bool:
     return (
         len(value) < MIN_SECRET_KEY_LENGTH
@@ -57,4 +66,23 @@ def validate_production_settings(settings: Mapping[str, Any]) -> list[str]:
         if not str(settings.get(name) or "").startswith("https://"):
             errors.append(f"{name} must be the public https:// address.")
 
+    if settings.get("SSLCOMMERZ_SANDBOX") is False and not (
+        settings.get("SSLCOMMERZ_STORE_ID") and settings.get("SSLCOMMERZ_STORE_PASSWORD")
+    ):
+        errors.append("SSLCOMMERZ_SANDBOX=false needs the live SSLCOMMERZ_STORE_ID and _PASSWORD.")
+
     return errors
+
+
+def validate_production_database(database: Mapping[str, Any], *, url_is_set: bool) -> list[str]:
+    """Production has exactly one way to choose its database, and never talks to it unencrypted."""
+    if not url_is_set:
+        return ["DATABASE_URL must be set to the production PostgreSQL (Neon) connection string."]
+    if "postgresql" not in str(database.get("ENGINE")):
+        return ["DATABASE_URL must be a postgresql:// address."]
+    if (
+        is_remote_host(database.get("HOST"))
+        and (database.get("OPTIONS") or {}).get("sslmode") in WEAK_SSL_MODES
+    ):
+        return ["DATABASE_URL must use sslmode=require (or verify-full)."]
+    return []

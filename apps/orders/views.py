@@ -53,7 +53,8 @@ def summary_queryset():
             str,
             location=OpenApiParameter.HEADER,
             required=False,
-            description="A random UUID per checkout attempt. A retry with this key returns the same order.",
+            description="A random UUID per checkout attempt. A retry with this key returns the same order; "
+            "using it for other cart lines answers 409 `idempotency_key_reused`.",
         ),
     ],
 )

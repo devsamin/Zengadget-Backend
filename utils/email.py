@@ -1,3 +1,4 @@
+import logging
 from urllib.parse import urlsplit
 
 from django.conf import settings
@@ -5,8 +6,19 @@ from django.db import transaction
 from django.template import TemplateDoesNotExist
 from django.template.loader import get_template, render_to_string
 
+logger = logging.getLogger(__name__)
+
 # Where the HTML layout expects the built-in logo; `send_email` attaches the picture under this id.
 LOGO_CID = "logo"
+
+
+def _is_social_page(url) -> bool:
+    """A bare "https://facebook.com" is an unfilled setting, not the store's page."""
+    try:
+        parts = urlsplit(url)
+        return parts.scheme == "https" and bool(parts.hostname and parts.path.strip("/"))
+    except (AttributeError, TypeError, ValueError):  # e.g. "https://[broken"
+        return False
 
 
 def _brand() -> dict:
@@ -24,21 +36,26 @@ def _brand() -> dict:
         "uploaded_logo": uploaded,
         "logo_src": uploaded or f"cid:{LOGO_CID}",
         "url": settings.FRONTEND_URL,
-        # A bare "https://facebook.com" is an unfilled setting, not the store's page.
         "social": [
-            (name.capitalize(), url)
-            for name, url in (store.social or {}).items()
-            if url and urlsplit(url).path.strip("/")
+            (name.capitalize(), url) for name, url in (store.social or {}).items() if _is_social_page(url)
         ],
     }
 
 
 def _render_html(template_name: str, context: dict) -> str | None:
+    """
+    None when there is no HTML version. Emails are rendered inside checkout, sign-up and password
+    reset, so a problem with the branding only costs the design: the text version is still sent.
+    """
     try:
         template = get_template(template_name)
     except TemplateDoesNotExist:
         return None
-    return template.render({**context, "brand": _brand()})
+    try:
+        return template.render({**context, "brand": _brand()})
+    except Exception:
+        logger.exception("Could not render %s; sending the text version only", template_name)
+        return None
 
 
 def send_templated_email(

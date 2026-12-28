@@ -1,0 +1,19 @@
+{% load email_extras %}{% autoescape off %}{% with name=user.full_name|person_name %}Hello{% if name %} {{ name }}{% endif %},{% endwith %}
+
+You are invited to join the ZenGadget team. Your role: {{ role }}.
+
+To accept:
+1. Open {{ accept_url }}
+2. Enter this email address: {{ user.email }}
+3. Enter your invitation code and choose a password.
+
+Your invitation code is: {{ code }}
+
+The code expires in {{ expires_in }}. After that, ask the person who invited you to send a new one.
+{% if existing_customer %}
+You already have a ZenGadget customer account. Your orders, wishlist and details stay as they are. The new password replaces your current one, and you will be signed out on every device. Nothing changes unless you accept.
+{% endif %}
+Did you not expect this? Ignore this email and do not share the code.
+
+— ZenGadget
+{% endautoescape %}

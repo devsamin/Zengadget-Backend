@@ -12,8 +12,7 @@ Everything runs in Docker. You do not need Python on your machine.
 
 ```bash
 cp .env.example .env        # set DATABASE_URL, Cloudinary and a DJANGO_SECRET_KEY
-docker compose up --build   # api :8000, redis, celery worker, celery beat
-docker compose exec api python manage.py seed_demo   # load the frontend's demo store (once)
+docker compose up --build   # api :8000, redis, celery worker (no scheduler, see below)
 ```
 
 | URL | What |
@@ -23,7 +22,8 @@ docker compose exec api python manage.py seed_demo   # load the frontend's demo 
 | http://localhost:8000/api/schema/ | OpenAPI 3 schema (generate frontend types from it) |
 | http://localhost:8000/admin/ | Django admin |
 
-`seed_demo` loads the frontend's demo data: 55 products, 140 orders, reviews, coupons, the flash
+`python manage.py seed_demo` fills a new, empty database (never the live one) with the frontend's
+demo data: 55 products, 140 orders, reviews, coupons, the flash
 sale and site content. It also creates one login per role, all with the password
 `ZenGadget#2026`:
 - `admin@zengadget.example`
@@ -45,6 +45,16 @@ the `access` token into **Authorize**.
 | Staff | Orders and status changes, customers (read), inventory, review moderation, dashboard, notifications |
 | Manager | Everything staff can, plus products, categories, brands, marketing, content, reports and CSV, blocking customers, uploads |
 | Admin | Everything, plus store settings and staff accounts |
+
+**Invitations.** An admin invites people under Settings > Staff accounts. They get an email with a
+code (valid 48 hours, `STAFF_INVITE_EXPIRY_HOURS`) and set their password at `/accept-invite`.
+Inviting again sends a new code. An existing customer can be invited too: they keep their account,
+orders and details, and receive the role only when they accept, with a new password and all old
+sessions ended.
+
+**Django's `/admin` site.** Superusers (`createsuperuser`) can do everything there. Accounts with
+the Admin role can only look at users, customers and code history (`apps/users/backends.py`); they
+make changes in the ZenGadget dashboard. Managers and staff cannot enter it.
 
 The role is read from the database on every request. The `role` claim in the JWT is only a hint
 for the UI.
@@ -104,7 +114,7 @@ docker compose run --rm test                         # pytest on a throwaway loc
 docker compose run --rm --no-deps test ruff check .  # lint
 docker compose exec api python manage.py makemigrations
 docker compose exec api python manage.py createsuperuser
-docker compose logs -f api worker beat
+docker compose logs -f api worker
 docker compose -f docker-compose.prod.yml up --build -d   # production-like stack
 ```
 
@@ -125,6 +135,32 @@ apps/
 utils/        cache, camelCase, permissions, pagination, errors, integrations
 ```
 
-Production settings refuse to start with unsafe values, such as `DEBUG`, a weak secret key, the
-console email backend or non-https URLs. The error lists what is wrong without printing any
-secret.
+## Production
+
+`.env.production.example` lists every variable. Production never reads the development `.env`.
+
+Production settings refuse to start with unsafe values, such as `DEBUG`, a weak secret key, a
+missing `DATABASE_URL`, an unencrypted database connection, the console email backend or non-https
+URLs. The error lists what is wrong without printing any secret. `python manage.py check --deploy`
+also warns about services that are missing or still in test mode.
+
+**Database.** Development and production share one Neon database (`DATABASE_URL`), so a local change
+or migration is live at once. Run Celery beat in one place only, so the local one is off by
+default. While production's is off, you can run it here:
+
+```bash
+docker compose --profile beat up -d beat   # start
+docker compose stop beat                   # stop (`docker compose down` alone leaves it running)
+```
+
+The tests use the throwaway `db-test`
+container. `seed_demo` refuses to run with production settings, and on any other remote database
+unless you confirm its host name.
+
+**Client addresses.** Rate limits count per client address, taken from `X-Forwarded-For`.
+`API_NUM_PROXIES` says how many addresses at the end of that header come from the host's own
+proxies: unset, a faked header gets around the limits; too low, all visitors share one limit. To
+find it, set `GUNICORN_CMD_ARGS=--access-logformat '%({x-forwarded-for}i)s %(r)s'`, send
+`curl -H 'X-Forwarded-For: 1.1.1.1' https://<api>/api/health/`, and read the log line. Count from
+the right up to and including your own public address. That number is `API_NUM_PROXIES`. Remove
+`GUNICORN_CMD_ARGS` afterwards.

@@ -1,6 +1,7 @@
 # ZenGadget local development stack.
 #
-#   docker compose up --build            -> api (Django) + redis + celery worker + celery beat
+#   docker compose up --build            -> api (Django) + redis + celery worker
+#   docker compose --profile beat up -d beat  -> also the scheduler; off by default (see `beat`)
 #   docker compose run --rm test         -> pytest against a throwaway local PostgreSQL
 #
 # The app database is the Neon PostgreSQL in .env (DATABASE_URL). The test suite NEVER uses it:
@@ -54,8 +55,11 @@ services:
     <<: *app
     command: celery -A config worker --loglevel=INFO --queues=default,emails --concurrency=2
 
+  # Off by default: the database is shared with production, which runs its own scheduler, and two
+  # schedulers would run every periodic job twice. Start it by hand only while production's is off.
   beat:
     <<: *app
+    profiles: ["beat"]
     command: celery -A config beat --loglevel=INFO --schedule /tmp/celerybeat-schedule
 
   # --- Test-only services (docker compose run --rm test) -------------------------------------

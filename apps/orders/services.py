@@ -106,13 +106,32 @@ def resolve_customer(*, user, shipping: dict) -> Customer:
 # ---------------------------------------------------------------------------
 # Checkout
 # ---------------------------------------------------------------------------
-def _existing_for_key(key: str, *, user, phone: str) -> Order | None:
+def _bought_same_lines(order: Order, cart: Cart | None, item_ids: list[int] | None) -> bool:
+    """
+    Is this a retry of the request that placed `order`? Ordered lines leave the cart, so a wanted
+    line that is still there was not part of it; nor may the number of lines differ.
+    """
+    waiting = CartItem.objects.filter(cart=cart) if cart else CartItem.objects.none()
+    if item_ids is not None:
+        if len(set(item_ids)) != order.items.count():
+            return False
+        waiting = waiting.filter(pk__in=item_ids)
+    return not waiting.exists()
+
+
+def _existing_for_key(key: str, *, user, phone: str, cart: Cart | None, item_ids) -> Order | None:
     order = Order.objects.select_related("customer").filter(idempotency_key=key).first()
     if order is None:
         return None
     same_owner = order.customer.user_id == user.pk if user else order.ship_phone == normalise_phone(phone)
     if not same_owner:
         raise Conflict("This Idempotency-Key was already used for a different order.")
+    if not _bought_same_lines(order, cart, item_ids):
+        raise Conflict(
+            f"Your order {order.number} was already placed with other items. "
+            "Check your cart and place a new order for the rest.",
+            code="idempotency_key_reused",
+        )
     return order
 
 
@@ -130,7 +149,9 @@ def place_order(
     cart for later; without it the whole cart is ordered.
     """
     if idempotency_key:
-        existing = _existing_for_key(idempotency_key, user=user, phone=shipping["phone"])
+        existing = _existing_for_key(
+            idempotency_key, user=user, phone=shipping["phone"], cart=cart, item_ids=item_ids
+        )
         if existing:
             return existing, False
     if cart is None:
@@ -153,7 +174,9 @@ def place_order(
     except IntegrityError:
         # The same Idempotency-Key committed in a parallel request: return that order.
         if idempotency_key:
-            existing = _existing_for_key(idempotency_key, user=user, phone=shipping["phone"])
+            existing = _existing_for_key(
+                idempotency_key, user=user, phone=shipping["phone"], cart=cart, item_ids=item_ids
+            )
             if existing:
                 return existing, False
         raise
@@ -241,7 +264,8 @@ def _place_order_locked(*, user, cart, shipping, payment_method, idempotency_key
 
     CartItem.objects.filter(pk__in=[line.item.pk for line in lines]).delete()
     cart.coupon_code = ""
-    cart.save(update_fields=["coupon_code", "updated_at"])
+    cart.reminder_sent_at = None  # lines kept for later may be reminded about again
+    cart.save(update_fields=["coupon_code", "reminder_sent_at", "updated_at"])
 
     activity.record("order", f"New order {number} from {order.ship_name}")
     zcache.bump_after_commit(zcache.DASHBOARD)

@@ -1,7 +1,9 @@
-from django.db.models import Count, Max, Q, Sum, Value
+from django.db.models import Count, F, Max, Q, Sum, Value
 from django.db.models.functions import Coalesce
+from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import generics, mixins, status, viewsets
+from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework_simplejwt.views import TokenRefreshView
@@ -22,6 +24,7 @@ from .serializers import (
     PasswordResetSerializer,
     ProfileUpdateSerializer,
     RegisterSerializer,
+    StaffInvitationSerializer,
     StaffSerializer,
     StaffUpdateSerializer,
     TokenPairSerializer,
@@ -144,6 +147,19 @@ class ResetPasswordView(PublicAuthView):
         return Response({"detail": "Password has been reset. Please log in again."})
 
 
+@extend_schema(tags=["auth"], responses={200: DetailSerializer})
+class AcceptInvitationView(PublicAuthView):
+    """Accept a staff invitation: the emailed code plus a new password."""
+
+    serializer_class = PasswordResetSerializer
+    throttle_scope = "auth_otp"
+
+    def post(self, request):
+        data = self.get_validated_data(request)
+        services.accept_invitation(email=data["email"], code=data["otp"], new_password=data["new_password"])
+        return Response({"detail": "Invitation accepted. Please sign in."})
+
+
 @extend_schema(tags=["auth"], responses={200: TokenPairSerializer})
 class ChangePasswordView(generics.GenericAPIView):
     """Change the password, revoke all existing refresh tokens and return a new pair."""
@@ -197,6 +213,8 @@ def customers_with_stats():
         orders_count=Count("orders", distinct=True),
         total_spent=Coalesce(Sum("orders__total", filter=~Q(orders__status__in=REVENUE_EXCLUDED)), Value(0)),
         last_order_at=Max("orders__created_at"),
+        account_email=F("user__email"),
+        account_role=F("user__role"),
     )
 
 
@@ -247,7 +265,7 @@ class AdminCustomerViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vie
 # ---------------------------------------------------------------------------
 @extend_schema(tags=["admin-dashboard"])
 class AdminStaffViewSet(viewsets.ModelViewSet):
-    """Back-office accounts (admin only). New staff receive an email code to set their password."""
+    """Back-office accounts (admin only). Invited people receive an email code to set their password."""
 
     serializer_class = StaffSerializer
     permission_classes = [IsAdminRole]
@@ -260,11 +278,41 @@ class AdminStaffViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return User.objects.exclude(role=Role.CUSTOMER)
 
-    def perform_create(self, serializer):
+    @extend_schema(responses={201: StaffSerializer, 202: DetailSerializer})
+    def create(self, request):
+        """
+        201: a new account was created and invited. 202: an existing account was sent an invitation.
+        An email that belongs to a customer answers 409 `customer_exists` until `promoteCustomer`
+        is true; the customer gets the role only after accepting with the emailed code.
+        """
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        serializer.instance = services.invite_staff(
-            email=data["email"], name=data["full_name"], role=data["role"]
+        user, created = services.invite_staff(
+            actor=request.user,
+            email=data["email"],
+            name=data["full_name"],
+            role=data["role"],
+            promote_customer=data["promote_customer"],
         )
+        if not created:
+            return Response({"detail": "Invitation sent."}, status=status.HTTP_202_ACCEPTED)
+        return Response(StaffSerializer(user).data, status=status.HTTP_201_CREATED)
+
+    @extend_schema(responses=StaffInvitationSerializer(many=True))
+    @action(detail=False, pagination_class=None, filter_backends=[])
+    def invitations(self, request):
+        """Customers who were offered a role and have not accepted yet."""
+        pending = services.pending_invitations().filter(user__role=Role.CUSTOMER)
+        return Response(StaffInvitationSerializer(pending, many=True).data)
+
+    @extend_schema(request=None, responses={204: None})
+    @action(detail=False, methods=["delete"], url_path=r"invitations/(?P<invitation_id>\d+)")
+    def cancel_invitation(self, request, invitation_id):
+        """Withdraw an unanswered invitation; its code stops working."""
+        invitation = get_object_or_404(services.pending_invitations(), pk=invitation_id)
+        services.cancel_invitation(actor=request.user, invitation=invitation)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @extend_schema(request=StaffUpdateSerializer, responses={200: StaffSerializer})
     def partial_update(self, request, pk=None):

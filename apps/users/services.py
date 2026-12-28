@@ -7,6 +7,7 @@ turns them into the standard 400 error response.
 
 import secrets
 from datetime import timedelta
+from urllib.parse import quote
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -21,16 +22,29 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.core import activity
 from utils.email import send_templated_email
+from utils.exceptions import Conflict
 
 from .exceptions import AccountBlocked
-from .models import BD_PHONE_RE, Customer, OneTimePassword, Role, User, normalise_phone
+from .models import (
+    BD_PHONE_RE,
+    INVITATION_ROLES,
+    Customer,
+    OneTimePassword,
+    Role,
+    User,
+    normalise_phone,
+)
 
 Purpose = OneTimePassword.Purpose
 
 OTP_EMAILS = {
     Purpose.EMAIL_VERIFICATION: ("Verify your email address", "users/emails/email_verification.txt"),
     Purpose.PASSWORD_RESET: ("Your password reset code", "users/emails/password_reset.txt"),
+    **dict.fromkeys(
+        INVITATION_ROLES, ("You're invited to join ZenGadget", "users/emails/staff_invitation.txt")
+    ),
 }
+INVITATION_PURPOSES = {role: purpose for purpose, role in INVITATION_ROLES.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -85,7 +99,18 @@ def _invalid_code_error() -> ValidationError:
     return ValidationError({"otp": ValidationError("Invalid or expired code.", code="invalid_otp")})
 
 
-def send_otp(user: User, purpose: str, *, enforce_cooldown: bool = False) -> bool:
+def _code_lifetime(purpose: str) -> tuple[timedelta, str]:
+    """How long a code works, and the same in words for the email."""
+    if purpose in INVITATION_ROLES:  # people do not sit waiting for an invitation
+        hours = settings.STAFF_INVITE_EXPIRY_HOURS
+        return timedelta(hours=hours), f"{hours} hour{'' if hours == 1 else 's'}"
+    minutes = settings.OTP_EXPIRY_MINUTES
+    return timedelta(minutes=minutes), f"{minutes} minutes"
+
+
+def send_otp(
+    user: User, purpose: str, *, enforce_cooldown: bool = False, context: dict | None = None
+) -> bool:
     """
     Create a new code for `purpose` (invalidating earlier ones) and email it to the user.
     Returns False when skipped because a code was sent within the resend cooldown.
@@ -99,6 +124,7 @@ def send_otp(user: User, purpose: str, *, enforce_cooldown: bool = False) -> boo
             return False
 
     code = _generate_code()
+    lifetime, expires_in = _code_lifetime(purpose)
     subject, template_name = OTP_EMAILS[purpose]
     with transaction.atomic():
         OneTimePassword.objects.filter(
@@ -108,12 +134,12 @@ def send_otp(user: User, purpose: str, *, enforce_cooldown: bool = False) -> boo
             user=user,
             purpose=purpose,
             code_hash=_hash_code(user, purpose, code),
-            expires_at=now + timedelta(minutes=settings.OTP_EXPIRY_MINUTES),
+            expires_at=now + lifetime,
         )
         send_templated_email(
             subject=subject,
             template_name=template_name,
-            context={"user": user, "code": code, "expiry_minutes": settings.OTP_EXPIRY_MINUTES},
+            context={"user": user, "code": code, "expires_in": expires_in, **(context or {})},
             to=[user.email],
         )
     return True
@@ -236,6 +262,13 @@ def set_customer_status(*, customer: Customer, status: str) -> Customer:
     """Block / unblock. Blocking also disables the login and revokes every session."""
     if customer.status == status:
         return customer
+    if customer.user_id and customer.user.is_back_office:
+        # Managers may block customers, but this would switch off a colleague's (even an admin's)
+        # account and skip the rules in `update_staff`.
+        raise ValidationError(
+            "This person has a staff account. An admin can switch it off under Staff accounts.",
+            code="staff_account",
+        )
     customer.status = status
     customer.save(update_fields=["status", "updated_at"])
     if customer.user_id:
@@ -256,15 +289,121 @@ def _active_admins():
     return User.objects.filter(role=Role.ADMIN, is_active=True)
 
 
+def pending_invitations():
+    """Unanswered invitations whose code still works, newest first."""
+    return (
+        OneTimePassword.objects.filter(
+            purpose__in=INVITATION_ROLES,
+            consumed_at__isnull=True,
+            expires_at__gt=timezone.now(),
+            attempts__lt=settings.OTP_MAX_ATTEMPTS,
+        )
+        .select_related("user")
+        .order_by("-created_at")
+    )
+
+
+def _withdraw_invitations(user: User) -> None:
+    pending_invitations().filter(user=user).update(expires_at=timezone.now())
+
+
+def _send_invitation(user: User, role: str) -> None:
+    _withdraw_invitations(user)  # an earlier one may have offered another role
+    send_otp(
+        user,
+        INVITATION_PURPOSES[role],
+        context={
+            "role": Role(role).label,
+            "existing_customer": user.role == Role.CUSTOMER,
+            "accept_url": f"{settings.FRONTEND_URL}/accept-invite?email={quote(user.email)}",
+        },
+    )
+
+
 @transaction.atomic
-def invite_staff(*, email: str, name: str, role: str) -> User:
-    """Create a back-office account without a password; the person sets it via the reset code."""
-    user = User.objects.create_user(email=email, password=None, full_name=name, role=role)
-    user.set_unusable_password()
-    user.is_email_verified = True  # the reset code proves the mailbox
-    user.save(update_fields=["password", "is_email_verified"])
-    send_otp(user, Purpose.PASSWORD_RESET)
+def invite_staff(
+    *, actor: User, email: str, name: str, role: str, promote_customer: bool = False
+) -> tuple[User, bool]:
+    """
+    Invite someone to the back office. Returns (user, created).
+
+    * New email: an account with the role but without a password, so nobody can sign in to it
+      until the invitation is accepted.
+    * Existing customer: only with `promote_customer`, and nothing changes until they accept with
+      the code from their own mailbox. Whoever merely knows (or guessed) the customer's password
+      therefore never gains the role.
+    * Invited before but never accepted: a new code, for the role chosen now.
+    """
+    user = User.objects.select_for_update().filter(email__iexact=email).first()
+    if user is None:
+        try:
+            with transaction.atomic():
+                user = User.objects.create_user(email=email, password=None, full_name=name, role=role)
+        except IntegrityError:  # invited (or signed up) in a parallel request
+            raise ValidationError(
+                {"email": ValidationError("An account with this email already exists.", code="unique")}
+            ) from None
+        user.is_email_verified = True  # the code proves the mailbox
+        user.save(update_fields=["is_email_verified"])
+        created = True
+    else:
+        created = False
+        customer = getattr(user, "customer", None)
+        if not user.is_active or (customer is not None and customer.status == Customer.Status.BLOCKED):
+            raise ValidationError(
+                {"email": ValidationError("This account is switched off or blocked.", code="inactive")}
+            )
+        if user.role == Role.CUSTOMER:
+            if not promote_customer:
+                raise Conflict(
+                    f"{user.full_name or user.email} already has a customer account with this email.",
+                    code="customer_exists",
+                )
+        elif user.has_usable_password():
+            raise ValidationError(
+                {
+                    "email": ValidationError(
+                        "This person already has a staff account. Change the role in the staff list.",
+                        code="unique",
+                    )
+                }
+            )
+        else:
+            user = update_staff(actor=actor, staff=user, data={"full_name": name, "role": role})
+    _send_invitation(user, role)
+    activity.record("customer", f"{actor.get_full_name()} invited {user.email} as {Role(role).label}")
+    return user, created
+
+
+def accept_invitation(*, email: str, code: str, new_password: str) -> User:
+    """
+    Prove the mailbox with the code, set a password and, for a customer, receive the role.
+    The customer profile, orders, cart and wishlist stay on the same account.
+    """
+    user = _get_active_user(email)
+    invitation = pending_invitations().filter(user=user).first() if user else None
+    if invitation is None:
+        raise _invalid_code_error()
+    consume_otp(user, invitation.purpose, code)
+    with transaction.atomic():
+        # Read again under a lock: an admin may have blocked the account in the meantime.
+        user = User.objects.select_for_update().get(pk=user.pk)
+        ensure_can_sign_in(user)
+        if user.role == Role.CUSTOMER:
+            user.role = invitation.invited_role
+        user.set_password(new_password)
+        user.is_email_verified = True
+        user.save()
+        blacklist_all_refresh_tokens(user)
+        activity.record("customer", f"{user.email} joined the team as {Role(user.role).label}")
     return user
+
+
+def cancel_invitation(*, actor: User, invitation: OneTimePassword) -> None:
+    _withdraw_invitations(invitation.user)
+    activity.record(
+        "customer", f"{actor.get_full_name()} cancelled the invitation of {invitation.user.email}"
+    )
 
 
 @transaction.atomic
@@ -279,6 +418,8 @@ def update_staff(*, actor: User, staff: User, data: dict) -> User:
     for field in ("full_name", "role", "is_active"):
         if field in data:
             setattr(staff, field, data[field])
+    if staff.role != Role.ADMIN:
+        staff.is_superuser = False  # or a demoted admin would keep all of Django's admin site
     staff.save()
     if data.get("is_active") is False:
         blacklist_all_refresh_tokens(staff)

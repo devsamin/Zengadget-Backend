@@ -1,0 +1,20 @@
+{% extends "email/base.html" %}{% load email_extras %}
+{% block preheader %}Join the team as {{ role }}. Your invitation expires in {{ expires_in }}.{% endblock %}
+{% block eyebrow %}Team invitation{% endblock %}
+{% block heading %}You're invited to join {{ brand.name }}{% endblock %}
+{% block content %}
+<p style="margin:0;">{% with name=user.full_name|person_name %}Hi{% if name %} {{ name }}{% endif %},{% endwith %}</p>
+<p style="margin:10px 0 0;">You are invited to join the {{ brand.name }} team. Your role: <strong>{{ role }}</strong>.</p>
+{% include "users/emails/_code.html" with label="Your invitation code" %}
+<p style="margin:0 0 6px;font-weight:700;">How to accept</p>
+<ol style="margin:0;padding:0 0 0 20px;">
+  <li>Press the button below.</li>
+  <li>Check your email address: <strong>{{ user.email }}</strong></li>
+  <li>Enter the code and choose a password. Then sign in.</li>
+</ol>
+{% include "email/_button.html" with url=accept_url label="Accept invitation" only %}
+{% if existing_customer %}<p style="margin:22px 0 0;padding:14px 16px;background-color:#f7f8f5;border-radius:12px;font-size:13px;line-height:1.6;">You already have a {{ brand.name }} customer account. Your orders, wishlist and details stay as they are. The new password replaces your current one, and you will be signed out on every device. Nothing changes unless you accept.</p>{% endif %}
+<p style="margin:22px 0 0;font-size:13px;color:#636973;">The code expires in {{ expires_in }}. After that, ask the person who invited you to send a new one.</p>
+<p style="margin:10px 0 0;font-size:13px;color:#636973;"><strong style="color:#16181c;">Did you not expect this?</strong> Ignore this email and do not share the code.</p>
+{% endblock %}
+{% block reason %}You received this email because an admin of {{ brand.name }} invited this address to the team.{% endblock %}

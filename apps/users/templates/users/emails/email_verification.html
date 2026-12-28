@@ -1,9 +1,9 @@
-{% extends "email/base.html" %}
-{% block preheader %}Enter this code to finish creating your account. It expires in {{ expiry_minutes }} minutes.{% endblock %}
+{% extends "email/base.html" %}{% load email_extras %}
+{% block preheader %}Enter this code to finish creating your account. It expires in {{ expires_in }}.{% endblock %}
 {% block eyebrow %}Welcome to {{ brand.name }}{% endblock %}
 {% block heading %}Verify your email address{% endblock %}
 {% block content %}
-<p style="margin:0;">Hi{% if user.full_name %} {{ user.full_name }}{% endif %},</p>
+<p style="margin:0;">{% with name=user.full_name|person_name %}Hi{% if name %} {{ name }}{% endif %},{% endwith %}</p>
 <p style="margin:10px 0 0;">Thanks for joining us. Enter this code to confirm your email and start shopping.</p>
 {% include "users/emails/_code.html" with label="Your verification code" %}
 <p style="margin:0;font-size:13px;color:#636973;"><strong style="color:#16181c;">Keep this code private.</strong> Our team will never ask you for it by phone, message or email.</p>

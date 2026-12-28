@@ -3,7 +3,7 @@
 import pytest
 from django.conf import settings as django_settings
 
-from apps.core.templatetags.email_extras import public_image, taka
+from apps.core.templatetags.email_extras import person_name, public_image, taka, without_links
 from apps.orders.models import Order, OrderItem, OrderStatus
 from apps.orders.services import CUSTOMER_EMAILS, _email_customer
 from apps.users.models import Customer, OneTimePassword
@@ -63,7 +63,7 @@ def test_every_order_email_is_branded(order, event, mailoutbox, django_capture_o
     for text in (order.number, CUSTOMER_EMAILS[event][1], "USB-C Cable", "৳1,650"):
         assert text in html
     assert "৳1,580" in message.body
-    assert "&lt;b&gt;Rahim" in html and "<b>Rahim" not in html  # customer input stays text
+    assert "Rahim" in html and "<b>Rahim" not in html  # customer input stays text
     assert ("Shipped</p>" in html) is (event not in ("cancelled", "returned"))
 
 
@@ -81,8 +81,124 @@ def test_uploaded_logo_replaces_the_built_in_one(user, mailoutbox, django_captur
 
 def test_filters(settings):
     assert taka(1850) == "৳1,850"
+    assert taka(150000) == "৳1,50,000"  # grouped like the storefront
+    assert taka(None) == "৳0"
     settings.FRONTEND_URL = "http://localhost:3000"
     assert public_image("/images/a.jpg") == ""
     settings.FRONTEND_URL = "https://shop.example"
     assert public_image("/images/a.jpg") == "https://shop.example/images/a.jpg"
     assert public_image("") == ""
+
+
+@pytest.mark.parametrize(
+    "social",
+    [
+        {"facebook": "https://[broken", "youtube": "https://youtube.com/@zengadget"},
+        {"facebook": "http://facebook.com/zengadget", "youtube": "https://youtube.com/@zengadget"},
+        {"facebook": "javascript:alert(1)//x", "youtube": "https://youtube.com/@zengadget"},
+        {"facebook": 5, "youtube": "https://youtube.com/@zengadget"},
+    ],
+)
+def test_unusable_social_link_is_left_out(user, social, mailoutbox, django_capture_on_commit_callbacks):
+    from apps.content.models import StoreSettings
+
+    StoreSettings.load()
+    StoreSettings.objects.update(social=social)
+    with django_capture_on_commit_callbacks(execute=True):
+        send_otp(user, OneTimePassword.Purpose.PASSWORD_RESET)
+    html = html_of(mailoutbox[-1])
+    assert "https://youtube.com/@zengadget" in html
+    assert "Facebook" not in html
+
+
+def test_broken_branding_still_sends_the_text_email(
+    user, mailoutbox, monkeypatch, django_capture_on_commit_callbacks
+):
+    def broken():
+        raise ValueError("bad store settings")
+
+    monkeypatch.setattr("utils.email._brand", broken)
+    with django_capture_on_commit_callbacks(execute=True):
+        send_otp(user, OneTimePassword.Purpose.PASSWORD_RESET)
+    assert "code is: " in mailoutbox[-1].body
+    assert not mailoutbox[-1].alternatives
+
+
+@pytest.mark.parametrize(
+    ("method", "event", "text"),
+    [
+        ("bkash", "cancelled", "No payment received"),
+        ("cod", "cancelled", "Not charged"),
+        ("cod", "returned", "Not charged"),
+    ],
+)
+def test_unpaid_wording(order, method, event, text, mailoutbox, django_capture_on_commit_callbacks):
+    """An online payment can still arrive after the order was cancelled: never promise "Not charged"."""
+    order.payment_method, order.status = method, OrderStatus(event.capitalize())
+    with django_capture_on_commit_callbacks(execute=True):
+        _email_customer(order, event)
+    html = html_of(mailoutbox[-1])
+    assert text in html
+    assert ("Not charged" in html) is (method == "cod")
+
+
+@pytest.mark.parametrize(
+    ("typed", "shown"),
+    [
+        ("Rahim Uddin", "Rahim Uddin"),
+        ("Md.Rahim  Al-Amin", "Md. Rahim Al-Amin"),
+        ("মোঃ রহিম উদ্দিন", "মোঃ রহিম উদ্দিন"),
+        ("Zoë D'Costa", "Zoë D'Costa"),
+        ("<b>Rahim</b>", "b Rahim b"),
+        ("Rahim evil.com", "Rahim evil. com"),
+        ("Win at https://evil.com/x", ""),
+        ("www.evil.com", ""),
+        ("help@evil.com", ""),
+        ("Rahim\n\nCall 01700000000", "Rahim Call"),
+        (None, ""),
+    ],
+)
+def test_person_name(typed, shown):
+    assert person_name(typed) == shown
+
+
+def test_person_name_is_short():
+    assert len(person_name("a " * 75)) <= 60
+
+
+@pytest.mark.parametrize(
+    ("typed", "shown"),
+    [
+        ("House 7, Road 3/A, Flat #5", "House 7, Road 3/A, Flat #5"),
+        ("বাড়ি ৭, রোড ৩, ধানমন্ডি", "বাড়ি ৭, রোড ৩, ধানমন্ডি"),
+        ("House 7 http://evil.com/a now", "House 7 now"),
+        ("House 7 www.evil.com", "House 7"),
+        ("House 7 evil.com/pay", "House 7 evil. com/pay"),
+        ("House 7\nRoad 3", "House 7 Road 3"),
+    ],
+)
+def test_without_links(typed, shown):
+    assert without_links(typed) == shown
+
+
+def test_customer_text_cannot_put_a_link_in_an_email(order, mailoutbox, django_capture_on_commit_callbacks):
+    order.ship_name = "Claim your prize https://evil.com/win"
+    order.ship_address = "House 7 https://evil.com/win Road 3"
+    order.ship_city = "evil.com"
+    with django_capture_on_commit_callbacks(execute=True):
+        _email_customer(order, "placed")
+    message = mailoutbox[-1]
+    for body in (message.body, html_of(message)):
+        assert "evil.com" not in body
+        assert "House 7 Road 3" in body
+
+
+@pytest.mark.parametrize("purpose", OneTimePassword.Purpose.values)
+def test_account_name_cannot_put_a_link_in_a_code_email(
+    user, purpose, mailoutbox, django_capture_on_commit_callbacks
+):
+    user.full_name = "Verify now evil.com"
+    with django_capture_on_commit_callbacks(execute=True):
+        send_otp(user, purpose)
+    assert "evil.com" not in mailoutbox[-1].body
+    assert "evil.com" not in html_of(mailoutbox[-1])

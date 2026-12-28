@@ -7,5 +7,7 @@ class CoreConfig(AppConfig):
     verbose_name = "Core"
 
     def ready(self):
-        # Register OpenAPI extensions (import side effect).
+        # Register OpenAPI extensions and deployment checks (import side effects).
         from utils import schema_extensions  # noqa: F401
+
+        from . import checks  # noqa: F401

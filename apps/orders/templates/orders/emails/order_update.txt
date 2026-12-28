@@ -1,4 +1,4 @@
-{% load email_extras %}{% autoescape off %}Hi {{ order.ship_name }},
+{% load email_extras %}{% autoescape off %}{% with name=order.ship_name|person_name %}Hi{% if name %} {{ name }}{% endif %},{% endwith %}
 
 {% include "orders/emails/_message.txt" %}
 Items:
@@ -9,7 +9,7 @@ Discount{% if order.coupon_code %} ({{ order.coupon_code }}){% endif %}: -{{ ord
 Delivery: {{ order.delivery|taka }}
 Total: {{ order.total|taka }}
 
-Delivery to: {{ order.ship_address }}, {{ order.ship_city }}
+Delivery to: {{ order.ship_address|without_links }}, {{ order.ship_city|without_links }}
 Track your order: {{ track_url }}
 
 — ZenGadget

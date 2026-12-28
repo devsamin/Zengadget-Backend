@@ -142,6 +142,10 @@ class OneTimePassword(TimeStampedModel):
     class Purpose(models.TextChoices):
         EMAIL_VERIFICATION = "email_verification", "Email verification"
         PASSWORD_RESET = "password_reset", "Password reset"
+        # The offered role is part of the purpose, so a code can only ever grant that role.
+        INVITE_STAFF = "invite_staff", "Invitation as staff"
+        INVITE_MANAGER = "invite_manager", "Invitation as manager"
+        INVITE_ADMIN = "invite_admin", "Invitation as admin"
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="one_time_passwords"
@@ -160,9 +164,21 @@ class OneTimePassword(TimeStampedModel):
         return f"{self.get_purpose_display()} code for {self.user_id}"
 
     @property
+    def invited_role(self) -> str | None:
+        """The role this invitation offers; None for every other kind of code."""
+        return INVITATION_ROLES.get(self.purpose)
+
+    @property
     def is_usable(self) -> bool:
         return (
             self.consumed_at is None
             and self.expires_at > timezone.now()
             and self.attempts < settings.OTP_MAX_ATTEMPTS
         )
+
+
+INVITATION_ROLES = {
+    OneTimePassword.Purpose.INVITE_STAFF: Role.STAFF,
+    OneTimePassword.Purpose.INVITE_MANAGER: Role.MANAGER,
+    OneTimePassword.Purpose.INVITE_ADMIN: Role.ADMIN,
+}

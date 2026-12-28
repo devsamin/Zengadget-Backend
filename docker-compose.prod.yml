@@ -2,9 +2,10 @@
 #
 #   docker compose -f docker-compose.prod.yml up --build -d
 #
-# PostgreSQL is managed (Neon): set DATABASE_URL in .env. Put the API server in the SAME region
+# PostgreSQL is managed (Neon): set DATABASE_URL in .env.production (never committed; start from
+# .env.production.example). The development .env is not read. Put the API server in the SAME region
 # as the database; every query is a network round trip.
-# .env must hold production values: DJANGO_DEBUG=false, strong DJANGO_SECRET_KEY, real EMAIL_URL,
+# It must hold production values: DJANGO_DEBUG=false, strong DJANGO_SECRET_KEY, real EMAIL_URL,
 # DJANGO_ALLOWED_HOSTS, CORS_ALLOWED_ORIGINS, https FRONTEND_URL / BACKEND_URL, SSLCommerz keys.
 # Put a TLS-terminating reverse proxy (Caddy, nginx, a cloud load balancer) in front of `api`
 # and set API_NUM_PROXIES / GUNICORN_FORWARDED_ALLOW_IPS accordingly.
@@ -14,7 +15,7 @@ x-app: &app
     context: .
     target: production
   image: zengadget-api:latest
-  env_file: .env
+  env_file: .env.production
   environment: &app-env
     DJANGO_SETTINGS_MODULE: config.settings.production
     REDIS_URL: redis://redis:6379/0

@@ -43,6 +43,7 @@ COPY --chown=app:app . .
 RUN DJANGO_SETTINGS_MODULE=config.settings.production \
     DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
     DJANGO_ALLOWED_HOSTS=localhost \
+    DATABASE_URL=postgresql://build:build@localhost/build \
     EMAIL_URL=smtp://localhost:25 \
     FRONTEND_URL=https://build.invalid BACKEND_URL=https://build.invalid \
     python manage.py collectstatic --noinput \

@@ -1,4 +1,4 @@
-{% load email_extras %}{% autoescape off %}Hi{% if user.full_name %} {{ user.full_name }}{% endif %},
+{% load email_extras %}{% autoescape off %}{% with name=user.full_name|person_name %}Hi{% if name %} {{ name }}{% endif %},{% endwith %}
 
 You still have these in your ZenGadget cart:
 

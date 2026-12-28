@@ -37,6 +37,13 @@ class UserAdmin(BaseUserAdmin):
         (None, {"classes": ("wide",), "fields": ("email", "usable_password", "password1", "password2")}),
     )
 
+    def get_readonly_fields(self, request, obj=None):
+        fields = super().get_readonly_fields(request, obj)
+        if request.user.is_superuser:
+            return fields
+        # Whatever permissions someone is given later, only a superuser hands out access here.
+        return (*fields, "role", "is_superuser")
+
 
 @admin.register(Customer)
 class CustomerAdmin(admin.ModelAdmin):

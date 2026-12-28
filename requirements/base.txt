@@ -1,6 +1,6 @@
 # Core runtime dependencies (shared by every environment).
 # Pinned to exact, mutually compatible versions. Upgrade deliberately and re-run the test suite.
-Django==5.2.18
+Django==5.2.20
 djangorestframework==3.18.3
 djangorestframework-simplejwt==5.5.1
 drf-spectacular==0.30.0

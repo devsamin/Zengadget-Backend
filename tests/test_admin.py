@@ -230,3 +230,20 @@ def test_seed_demo_loads_the_frontend_store(settings):
 
     with pytest.raises(CommandError):
         call_command("seed_demo", verbosity=0)
+
+
+@pytest.mark.parametrize(
+    "link", ["http://facebook.com/zg", "javascript:alert(1)", "https://[broken", "facebook"]
+)
+def test_social_links_must_be_https(admin_client, link):
+    response = admin_client.patch("/api/v1/admin/settings/", {"social": {"facebook": link}}, format="json")
+    assert response.status_code == 400
+    assert "https://" in str(response.json()["error"]["details"]["social"]["facebook"])
+
+
+def test_social_links_can_be_saved_and_cleared(admin_client):
+    for link in ("https://www.youtube.com/@zengadget", ""):
+        body = {"social": {"youtube": link}}
+        response = admin_client.patch("/api/v1/admin/settings/", body, format="json")
+        assert response.status_code == 200, response.json()
+        assert response.json()["social"]["youtube"] == link

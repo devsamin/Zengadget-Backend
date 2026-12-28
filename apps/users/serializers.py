@@ -6,7 +6,7 @@ from rest_framework import serializers
 
 from . import services
 from .exceptions import EmailNotVerified, InvalidCredentials
-from .models import Customer, Role, User, normalise_phone, validate_bd_phone
+from .models import Customer, OneTimePassword, Role, User, normalise_phone, validate_bd_phone
 
 
 def _validate_new_password(password: str, user: User) -> None:
@@ -214,6 +214,9 @@ class AdminCustomerSerializer(serializers.ModelSerializer):
     orders_count = serializers.IntegerField(read_only=True, default=0)
     total_spent = serializers.IntegerField(read_only=True, default=0)
     last_order_at = serializers.DateTimeField(read_only=True, default=None)
+    # The login behind the profile (null for guests).
+    account_email = serializers.EmailField(read_only=True, default=None)
+    account_role = serializers.CharField(read_only=True, default=None)
 
     class Meta:
         model = Customer
@@ -230,6 +233,8 @@ class AdminCustomerSerializer(serializers.ModelSerializer):
             "orders_count",
             "total_spent",
             "last_order_at",
+            "account_email",
+            "account_role",
         ]
         read_only_fields = fields
 
@@ -245,19 +250,50 @@ STAFF_ROLES = [(r.value, r.label) for r in (Role.STAFF, Role.MANAGER, Role.ADMIN
 
 
 class StaffSerializer(serializers.ModelSerializer):
+    # No uniqueness check here: what an existing email means is decided in `invite_staff`.
+    email = serializers.EmailField()
     name = serializers.CharField(source="full_name", max_length=150)
     role = serializers.ChoiceField(choices=STAFF_ROLES)
+    is_invited = serializers.SerializerMethodField(help_text="True until the invitation is accepted.")
+    promote_customer = serializers.BooleanField(
+        write_only=True,
+        default=False,
+        help_text="Confirms that an existing customer account may receive the role.",
+    )
 
     class Meta:
         model = User
-        fields = ["id", "email", "name", "role", "is_active", "last_login", "date_joined"]
-        read_only_fields = ["id", "last_login", "date_joined"]
+        fields = [
+            "id",
+            "email",
+            "name",
+            "role",
+            "is_active",
+            "is_invited",
+            "last_login",
+            "date_joined",
+            "promote_customer",
+        ]
+        read_only_fields = ["id", "is_active", "last_login", "date_joined"]
 
     def validate_email(self, value):
-        email = User.objects.normalize_email(value)
-        if self.instance is None and User.objects.filter(email__iexact=email).exists():
-            raise serializers.ValidationError("An account with this email already exists.")
-        return email
+        return User.objects.normalize_email(value)
+
+    def get_is_invited(self, user) -> bool:
+        return not user.has_usable_password()
+
+
+class StaffInvitationSerializer(serializers.ModelSerializer):
+    """A customer who was offered a role and has not accepted yet."""
+
+    email = serializers.EmailField(source="user.email", read_only=True)
+    name = serializers.CharField(source="user.full_name", read_only=True)
+    role = serializers.ChoiceField(source="invited_role", choices=STAFF_ROLES, read_only=True)
+
+    class Meta:
+        model = OneTimePassword
+        fields = ["id", "email", "name", "role", "created_at", "expires_at"]
+        read_only_fields = fields
 
 
 class StaffUpdateSerializer(serializers.Serializer):

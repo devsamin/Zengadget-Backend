@@ -26,7 +26,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -49,6 +49,7 @@ from apps.payments.models import Payment
 from apps.reviews.models import Review
 from apps.users.models import Customer, Role, User
 from utils import cache as zcache
+from utils.settings_validation import is_remote_host
 
 DATA_FILE = Path(__file__).resolve().parent / "data" / "demo_seed.json"
 DEFAULT_PASSWORD = "ZenGadget#2026"  # noqa: S105 - local demo accounts only, printed on purpose
@@ -73,10 +74,27 @@ class Command(BaseCommand):
             "--no-accounts", action="store_true", help="Do not create the demo login accounts."
         )
         parser.add_argument("--password", default=DEFAULT_PASSWORD, help="Password for the demo accounts.")
+        parser.add_argument(
+            "--remote-host",
+            metavar="HOST",
+            help="Required when the database is not local: type its host name to confirm.",
+        )
         parser.add_argument("--no-shift", action="store_true", help="Keep the original seed dates.")
 
     # ------------------------------------------------------------------
+    def _refuse_real_databases(self, confirmed_host: str | None) -> None:
+        """Demo accounts have a public password and --reset wipes the store: never on live data."""
+        if settings.IS_PRODUCTION:
+            raise CommandError("seed_demo never runs with production settings.")
+        host = connection.settings_dict["HOST"]
+        if is_remote_host(host) and confirmed_host != host:
+            raise CommandError(
+                "This database is not on your computer, so it may be the live store. If it is a "
+                "separate development database, confirm with --remote-host <its host name>."
+            )
+
     def handle(self, *args, **opts):
+        self._refuse_real_databases(opts["remote_host"])
         if opts["reset"] and not settings.DEBUG:
             raise CommandError("--reset deletes store data and is only allowed with DEBUG=true.")
         if not opts["reset"] and Product.objects.exists():

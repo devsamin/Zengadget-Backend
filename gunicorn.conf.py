@@ -19,5 +19,9 @@ accesslog = "-"
 errorlog = "-"
 loglevel = os.environ.get("GUNICORN_LOG_LEVEL", "info")
 
+# Gunicorn's control socket (`gunicornc`) is not used. It would be created under $HOME (/app),
+# which the unprivileged user cannot write to, and log an error on every start.
+control_socket_disable = True
+
 # Use RAM for worker heartbeat files (avoids stalls on slow container filesystems).
 worker_tmp_dir = "/dev/shm"  # noqa: S108
