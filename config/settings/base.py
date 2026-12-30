@@ -70,6 +70,7 @@ LOCAL_APPS = [
     "apps.payments",
     "apps.reviews",
     "apps.dashboard",
+    "apps.assistant",
 ]
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 
@@ -234,6 +235,7 @@ REST_FRAMEWORK = {
         "review": env("THROTTLE_RATE_REVIEW", default="10/hour"),
         "coupon": env("THROTTLE_RATE_COUPON", default="30/hour"),
         "upload": env("THROTTLE_RATE_UPLOAD", default="120/hour"),
+        "assistant": env("THROTTLE_RATE_ASSISTANT", default="40/hour"),
     },
     "NUM_PROXIES": env.int("API_NUM_PROXIES", default=None),
     "EXCEPTION_HANDLER": "utils.exceptions.api_exception_handler",
@@ -306,6 +308,7 @@ SPECTACULAR_SETTINGS = {
         {"name": "checkout", "description": "Place orders, my orders, tracking."},
         {"name": "payments", "description": "SSLCommerz (bKash, Nagad, cards)."},
         {"name": "reviews", "description": "Product reviews."},
+        {"name": "assistant", "description": "AI shopping assistant (streamed answers)."},
         {"name": "admin-catalog", "description": "Products, categories, brands, image uploads."},
         {"name": "admin-sales", "description": "Orders and customers."},
         {"name": "admin-inventory", "description": "Stock levels and history."},
@@ -441,6 +444,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "apps.dashboard.tasks.send_daily_sales_report",
         "schedule": crontab(hour=8, minute=0),
     },
+    "sync-knowledge": {
+        "task": "apps.assistant.tasks.sync_knowledge",
+        "schedule": timedelta(minutes=30),
+    },
 }
 
 # ---------------------------------------------------------------------------
@@ -471,6 +478,18 @@ SSLCOMMERZ_STORE_ID = env("SSLCOMMERZ_STORE_ID", default="")
 SSLCOMMERZ_STORE_PASSWORD = env("SSLCOMMERZ_STORE_PASSWORD", default="")
 SSLCOMMERZ_SANDBOX = env.bool("SSLCOMMERZ_SANDBOX", default=True)
 SSLCOMMERZ_TIMEOUT = env.int("SSLCOMMERZ_TIMEOUT", default=15)
+
+# Shopping assistant (Gemini, plus Tavily for web search). No Gemini key = no chat on the site.
+GEMINI_API_KEY = env("GEMINI_API_KEY", default="")
+TAVILY_API_KEY = env("TAVILY_API_KEY", default="")
+ASSISTANT_ENABLED = env.bool("ASSISTANT_ENABLED", default=True) and bool(GEMINI_API_KEY)
+GEMINI_CHAT_MODEL = env("GEMINI_CHAT_MODEL", default="gemini-3.5-flash-lite")
+GEMINI_FALLBACK_MODEL = env("GEMINI_FALLBACK_MODEL", default="gemini-3.1-flash-lite")
+GEMINI_EMBEDDING_MODEL = env("GEMINI_EMBEDDING_MODEL", default="gemini-embedding-2")
+ASSISTANT_DAILY_LIMIT = env.int("ASSISTANT_DAILY_LIMIT", default=1000)  # messages, all visitors together
+ASSISTANT_MAX_PARALLEL = env.int("ASSISTANT_MAX_PARALLEL", default=2)  # chats at once per server process
+ASSISTANT_MODEL_TIMEOUT = env.int("ASSISTANT_MODEL_TIMEOUT", default=12)  # seconds without an answer
+ASSISTANT_TURN_TIMEOUT = env.int("ASSISTANT_TURN_TIMEOUT", default=45)  # seconds for a whole reply
 
 # ---------------------------------------------------------------------------
 # Logging

@@ -84,6 +84,7 @@ for the UI.
 | 15 min | Reconcile pending SSLCommerz payments (in case an IPN was missed) |
 | hourly | Abandoned-cart reminder emails |
 | daily | Low-stock digest, daily sales report, expire coupons, purge stale carts, OTPs and tokens |
+| 30 min | Update the assistant's knowledge index (only changed texts) |
 
 All emails are Celery tasks on their own `emails` queue. Each is deduplicated, so a retry never
 sends the same email twice.
@@ -107,6 +108,24 @@ Set `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SSLCOMMERZ_SANDBOX=true
 `BACKEND_URL` (a tunnel in development) so the IPN can reach the API. Cash on Delivery needs none
 of this.
 
+## Customer assistant (AI chat)
+
+`apps/assistant` answers customers at `POST /api/v1/assistant/chat/` (server-sent events). A LangGraph
+agent first finds matching products, policies and FAQ answers with vector search (RAG: Gemini
+embeddings in PostgreSQL, `pgvector`), then answers with Gemini. It can also search products, read the
+signed-in customer's own orders and search the web (Tavily). It only reads: it cannot place, change or
+cancel anything.
+
+- Keys: `GEMINI_API_KEY` (without it there is no chat button) and `TAVILY_API_KEY` (without it there is
+  no web search). In production both the web service and the worker need them.
+- Index: Celery beat updates it. To do it now: `python manage.py sync_knowledge`. Prices and stock are
+  always read live, not from the index.
+- Limits: 40 messages an hour per visitor, `ASSISTANT_DAILY_LIMIT` a day in total,
+  `ASSISTANT_MAX_PARALLEL` chats at once per process.
+- The FAQ answers in `apps/assistant/faq.py` are a copy of the storefront's FAQ page: change both.
+- Questions, and order summaries of signed-in customers, are sent to Google; web searches to Tavily.
+- The migration creates the PostgreSQL extension `vector`, so the database must offer it (Neon does).
+
 ## Common commands
 
 ```bash
@@ -126,6 +145,7 @@ apps/
   catalog/    categories, brands, products, variants, pricing, uploads
   inventory/  stock moves (row-locked), history, low-stock alerts
   marketing/  coupons, discount rules, flash sale, banners, newsletter
+  assistant/  AI chat for customers: knowledge index, agent, tools
   content/    home page, store settings, announcement/footer, contact
   cart/       guest + account carts, wishlist, totals
   orders/     checkout, status flow, tracking

@@ -19,6 +19,7 @@ API_APPS = [
     "payments",
     "reviews",
     "dashboard",
+    "assistant",
 ]
 
 urlpatterns = [

@@ -44,4 +44,8 @@ def production_services(app_configs, **kwargs):
         warn(8, "SSLCommerz is not configured.", "bKash, Nagad and card payments cannot start.")
     elif settings.SSLCOMMERZ_SANDBOX:
         warn(9, "SSLCommerz is in sandbox mode.", "No real money is charged until it is switched off.", Info)
+    if not settings.ASSISTANT_ENABLED:
+        warn(10, "The shopping assistant is off.", "Set GEMINI_API_KEY to show the chat button.", Info)
+    elif not settings.TAVILY_API_KEY:
+        warn(11, "TAVILY_API_KEY is not set.", "The assistant then answers without web search.", Info)
     return found

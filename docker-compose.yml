@@ -64,7 +64,7 @@ services:
 
   # --- Test-only services (docker compose run --rm test) -------------------------------------
   db-test:
-    image: postgres:17-alpine
+    image: pgvector/pgvector:pg17
     profiles: ["test"]
     environment:
       POSTGRES_DB: zengadget

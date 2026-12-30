@@ -45,6 +45,11 @@ SSLCOMMERZ_SANDBOX = True
 FRONTEND_URL = "http://frontend.test"
 BACKEND_URL = "http://api.test"
 STORE_NOTIFY_EMAILS = ["owner@zengadget.test"]
+# The assistant tests use fake models; a real key must never be used here.
+GEMINI_API_KEY = "test-key"
+TAVILY_API_KEY = "test-key"
+ASSISTANT_ENABLED = True
+ASSISTANT_DAILY_LIMIT = 1000
 
 # Pin values the tests rely on so a developer's .env can't change test behaviour.
 OTP_LENGTH = 6
@@ -71,6 +76,7 @@ REST_FRAMEWORK = {
         "review": "1000/hour",
         "coupon": "1000/hour",
         "upload": "1000/hour",
+        "assistant": "1000/hour",
     },
     "NUM_PROXIES": None,
 }

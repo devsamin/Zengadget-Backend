@@ -57,6 +57,7 @@ class HomeView(APIView):
     responses=inline_serializer(
         name="PublicSettings",
         fields={
+            "assistant": serializers.BooleanField(),
             "settings": PublicStoreSettingsSerializer(),
             "announcement": serializers.DictField(),
             "footer": serializers.DictField(),
@@ -71,7 +72,10 @@ class PublicSettingsView(APIView):
 
     def get(self, request):
         key = zcache.make_key((zcache.CONTENT,), "settings")
-        return zcache.cached_response(key, build_public_settings, settings.CACHE_TTL_CATALOG)
+        response = zcache.cached_response(key, build_public_settings, settings.CACHE_TTL_CATALOG)
+        # Show the chat button? Not cached, so it follows the server's keys right after a restart.
+        response.data = {**response.data, "assistant": settings.ASSISTANT_ENABLED}
+        return response
 
 
 @extend_schema(tags=["storefront"], responses={201: ContactMessageSerializer})

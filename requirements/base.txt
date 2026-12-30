@@ -18,5 +18,11 @@ celery[redis]==5.6.3
 # Product / category / brand / banner images.
 cloudinary==1.46.3
 
+# Shopping assistant: LangGraph agent on Gemini, vector search in PostgreSQL.
+langgraph==1.3.6
+langchain-core==1.9.8
+langchain-google-genai==4.6.1
+pgvector==0.5.1
+
 # Server-to-server calls to the SSLCommerz payment gateway.
 requests==2.34.2
